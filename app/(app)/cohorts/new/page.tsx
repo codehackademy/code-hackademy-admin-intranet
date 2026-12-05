@@ -9,7 +9,7 @@ export default async function NewCohort() {
   await requireAdmin();
   return (
     <>
-      <PageHeader title="New cohort" description="Defaults: unlock at 05:00 UTC (06:00 in Lagos), Phase 1 of 24 hours, Phase 2 of 48 hours. The cohort is saved as a draft." />
+      <PageHeader title="New cohort" description="The cohort is saved as a draft. New courses start with these defaults (unlock 05:00 UTC = 06:00 in Lagos, Phase 1 of 24 hours, Phase 2 of 48 hours), and each course can then set its own." />
       <div className="max-w-xl rounded-card border border-line bg-white p-6">
         <ActionForm action={createCohort} submitLabel="Create cohort">
           <FormInput name="name" label="Name" required />

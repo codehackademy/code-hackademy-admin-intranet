@@ -42,12 +42,13 @@ export async function addCourseToCohort(_p: FormState, fd: FormData): Promise<Fo
   const parsed = addCourseToCohortSchema.safeParse(clean(fd));
   if (!parsed.success) return { message: "Check the highlighted fields.", fieldErrors: errs(parsed.error) };
   const { cohortId, courseId, courseStartDate } = parsed.data;
-  const { error } = await (await getSupabase()).from("cohort_courses").insert({ cohort_id: cohortId, course_id: courseId, course_start_date: courseStartDate });
+  // The database function adds the course AND schedules its projects in one transaction (spec 5.3).
+  const { error } = await (await getSupabase()).rpc("admin_add_course_to_cohort", { p_cohort: cohortId, p_course: courseId, p_start: courseStartDate });
   if (error?.code === "23505") return { message: "That course is already part of this cohort." };
   if (error?.code === "42501") return DENIED;
   if (error) return FAILED;
   revalidatePath(`/cohorts/${cohortId}`);
-  return { ok: true, message: "Course added to the cohort." };
+  return { ok: true, message: "Course added and its projects were scheduled." };
 }
 
 export async function assignModerator(_p: FormState, fd: FormData): Promise<FormState> {

@@ -8,7 +8,12 @@ export const metadata = { title: "Courses" };
 export default async function Courses() {
   await requireAdmin();
   const { data } = await (await getSupabase()).from("courses").select("id, name, slug, runtime_stack, status").order("created_at", { ascending: false });
-  const add = <Link href="/courses/new" className={buttonVariants()}>New course</Link>;
+  const add = (
+    <div className="flex flex-wrap gap-2">
+      <a href="/courses/export" download className={buttonVariants({ variant: "outline" })}>Export all curricula</a>
+      <Link href="/courses/new" className={buttonVariants()}>New course</Link>
+    </div>
+  );
   return (
     <>
       <PageHeader title="Courses" description="Courses hold the curriculum and exist independently from cohorts." actions={add} />
@@ -17,12 +22,12 @@ export default async function Courses() {
           <table className="w-full min-w-[32rem] text-left text-sm">
             <thead className="border-b border-line bg-paper text-steel"><tr><th className="px-4 py-3">Name</th><th className="px-4 py-3">Runtime</th><th className="px-4 py-3">Status</th></tr></thead>
             <tbody className="divide-y divide-line">
-              {data.map((c) => (<tr key={c.id}><td className="px-4 py-3"><p className="font-bold">{c.name}</p><p className="font-mono text-xs text-steel">{c.slug}</p></td><td className="px-4 py-3 font-mono text-xs">{c.runtime_stack}</td><td className="px-4 py-3"><Badge tone={c.status === "PUBLISHED" ? "success" : "neutral"}>{c.status}</Badge></td></tr>))}
+              {data.map((c) => (<tr key={c.id}><td className="px-4 py-3"><Link href={`/courses/${c.id}`} className="font-bold underline">{c.name}</Link><p className="font-mono text-xs text-steel">{c.slug}</p></td><td className="px-4 py-3 font-mono text-xs">{c.runtime_stack}</td><td className="px-4 py-3"><Badge tone={c.status === "PUBLISHED" ? "success" : "neutral"}>{c.status}</Badge></td></tr>))}
             </tbody>
           </table>
         </div>
       )}
-      <p className="mt-4 text-sm text-steel">Curriculum, projects and tasks are added in the content release.</p>
+      
     </>
   );
 }

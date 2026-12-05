@@ -1,0 +1,842 @@
+diff --git a/app/(app)/layout.tsx b/app/(app)/layout.tsx
+index cafdb5b..f03cac3 100644
+--- a/app/(app)/layout.tsx
++++ b/app/(app)/layout.tsx
+@@ -7,12 +7,16 @@ const adminNav: NavItem[] = [
+   { href: "/", label: "Dashboard", icon: "dashboard" },
+   { href: "/cohorts", label: "Cohorts", icon: "cohorts" },
+   { href: "/courses", label: "Courses", icon: "courses" },
++  { href: "/reviews", label: "Reviews", icon: "student" },
+   { href: "/holidays", label: "Holidays", icon: "calendar" },
+   { href: "/users", label: "Users", icon: "users" },
+   { href: "/interest", label: "Interest", icon: "interest" },
+   { href: "/audit-log", label: "Audit log", icon: "audit" },
+ ];
+-const moderatorNav: NavItem[] = [{ href: "/", label: "Overview", icon: "dashboard" }];
++const moderatorNav: NavItem[] = [
++  { href: "/", label: "Overview", icon: "dashboard" },
++  { href: "/reviews", label: "Reviews", icon: "student" },
++];
+ 
+ export const dynamic = "force-dynamic"; // always per-request: depends on the signed-in user
+ 
+diff --git a/app/(app)/reviews/[submissionId]/page.tsx b/app/(app)/reviews/[submissionId]/page.tsx
+new file mode 100644
+index 0000000..634585b
+--- /dev/null
++++ b/app/(app)/reviews/[submissionId]/page.tsx
+@@ -0,0 +1,131 @@
++import Link from "next/link";
++import { notFound } from "next/navigation";
++import { z } from "zod";
++import { JudgementPanel } from "@/shared/src/student/judgement-panel";
++import { RubricReviewForm } from "@/shared/src/student/review-form";
++import { commitUrl, formatScore, shortSha, statusLabel } from "@/shared/src/student/scores.ts";
++import { Alert, Badge, Card, PageHeader } from "@/shared/src/ui";
++import { ActionForm, FormInput, FormTextarea } from "@/shared/src/ui/action-form";
++import { Markdown } from "@/shared/src/ui/markdown";
++import { formatInTimeZone } from "@/shared/src/time.ts";
++import { requireProfile } from "@/lib/auth";
++import { claimSubmission, invalidateSubmission, overrideGrade, releaseClaim, setStudentSuspension, submitModeratorReview, submitSpotCheck } from "@/lib/review-actions";
++import { staffErrorMessage } from "@/lib/review-errors";
++import { availableActions } from "@/lib/review-queue";
++import { getReviewDetail } from "@/lib/reviews";
++
++export const metadata = { title: "Review" };
++export const dynamic = "force-dynamic";
++
++export default async function ReviewDetailPage({ params, searchParams }: { params: Promise<{ submissionId: string }>; searchParams: Promise<{ claimed?: string; error?: string }> }) {
++  const me = await requireProfile();
++  const sid = z.uuid().safeParse((await params).submissionId);
++  if (!sid.success) notFound();
++  const sp = await searchParams;
++  // Not found, not assigned and malformed all look the same: staff never learn that another cohort's submission exists.
++  const d = await getReviewDetail(sid.data, me.id);
++  if (!d) notFound();
++  const tz = me.timezone ?? "UTC";
++  const s = d.submission;
++  const a = availableActions(d.state, me.id, new Date());
++  const isSpot = d.state.judgedByKind === "PEER";
++
++  return (
++    <>
++      <Link href="/reviews" className="text-sm font-bold underline">&larr; Back to the queue</Link>
++      <PageHeader title={d.task.title} description={`${d.student.name} · ${d.projectTitle} · ${d.courseName} · ${d.cohortName}`} />
++      {sp.claimed ? <Alert tone="success" className="mb-4">Claimed. You have 15 minutes to submit your review before the item goes back to the queue.</Alert> : null}
++      {sp.error ? <Alert tone="danger" className="mb-4">{staffErrorMessage(sp.error)}</Alert> : null}
++
++      <div className="space-y-6">
++        <Card className="space-y-3">
++          <div className="flex flex-wrap items-center gap-2">
++            <Badge tone={s.status === "REVIEWED" || s.status === "COMPLETED" ? "success" : s.status === "CANCELLED" ? "neutral" : "info"}>{statusLabel(s.status, d.task.judgingMode)}</Badge>
++            <span className="text-sm text-steel">{d.task.judgingMode === "PEER" ? "Peer-judged" : d.task.judgingMode === "MODERATOR" ? "Moderator-judged" : "Arbiter-judged"} · attempt {s.attempt_no}</span>
++          </div>
++          <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[9rem_1fr]">
++            <dt className="font-bold">Commit</dt>
++            <dd><a className="font-mono underline" href={commitUrl(s.repo_url, s.commit_sha)} target="_blank" rel="noopener noreferrer">{shortSha(s.commit_sha)}<span className="sr-only"> (opens on GitHub in a new tab)</span></a> by {s.github_username}</dd>
++            <dt className="font-bold">Queued</dt><dd>{formatInTimeZone(s.queued_at, tz, { withDate: true })}</dd>
++            {s.final_score !== null && s.raw_score !== null ? (<><dt className="font-bold">Score</dt><dd>{formatScore(s.final_score)} / 100 (raw {formatScore(s.raw_score)}{s.phase ? `, phase ${s.phase}` : ""})</dd></>) : null}
++          </dl>
++        </Card>
++
++        {d.task.descriptionMarkdown.trim() ? (
++          <details className="rounded-ui border border-line bg-white px-4 py-3"><summary className="cursor-pointer font-bold">Task description</summary><div className="mt-3"><Markdown>{d.task.descriptionMarkdown}</Markdown></div></details>
++        ) : null}
++
++        {/* Claim, release and the moderator's own review (spec 10.1, 10.3) */}
++        {a.lockedByOther ? <Alert tone="warning">{d.claimedByName ?? "Another moderator"} has claimed this item. The lock ends {s.claim_expires_at ? formatInTimeZone(s.claim_expires_at, tz, { withDate: true }) : "soon"}.</Alert> : null}
++        {a.canClaim ? (
++          <Card className="space-y-3">
++            <h2 className="font-display text-lg font-extrabold">Review this submission</h2>
++            <p className="text-sm text-steel">Claim it first so two moderators don&rsquo;t score the same work. The claim lasts 15 minutes.</p>
++            <form action={claimSubmission.bind(null, s.id)}><button type="submit" className="rounded-ui bg-ink px-4 py-2 font-bold text-white">Claim for review</button></form>
++          </Card>
++        ) : null}
++        {a.canReview ? (
++          <section aria-labelledby="rubric-h" className="space-y-3">
++            <div className="flex flex-wrap items-center justify-between gap-3">
++              <h2 id="rubric-h" className="font-display text-xl font-extrabold">Score against the rubric</h2>
++              <form action={releaseClaim.bind(null, s.id)}><button type="submit" className="text-sm font-bold underline">Release back to the queue</button></form>
++            </div>
++            <p className="text-sm text-steel">The first final review sets the score. Your name is shown to the student.</p>
++            <RubricReviewForm hiddenFields={{ submissionId: s.id }} criteria={d.criteria} action={submitModeratorReview} minComment={0} commentHelp="Optional. What worked and what to improve." submitLabel="Submit review" />
++          </section>
++        ) : null}
++
++        {/* Spot check of a sampled peer review (spec 9.3) */}
++        {a.canSpotCheck ? (
++          <section aria-labelledby="spot-h" className="space-y-3">
++            <h2 id="spot-h" className="font-display text-xl font-extrabold">Spot check this peer review</h2>
++            <p className="text-sm text-steel">Rate the work yourself. This never changes the grade; a gap of more than 25 points from the peer is recorded for moderators. Use Override below to change a grade.</p>
++            <RubricReviewForm hiddenFields={{ submissionId: s.id }} criteria={d.criteria} action={submitSpotCheck} minComment={0} commentHelp="Optional. Why you rated it this way." submitLabel="Record spot check" />
++          </section>
++        ) : isSpot && d.state.spotCheck && d.state.spotCheckedByMe ? <Alert tone="info">You have already spot checked this review.</Alert> : null}
++
++        <JudgementPanel judgement={d.judgement} timeZone={tz} />
++
++        {a.canOverride ? (
++          <Card className="space-y-3">
++            <h2 className="font-display text-lg font-extrabold">Override the grade</h2>
++            <p className="text-sm text-steel">Changes the raw score (currently {s.raw_score !== null ? formatScore(s.raw_score) : "none"}). The phase multiplier still applies. The student sees &ldquo;Adjusted by a moderator&rdquo; with your reason, and it is written to the audit log.</p>
++            <ActionForm action={overrideGrade} submitLabel="Override grade" pendingLabel="Saving…">
++              <input type="hidden" name="submissionId" value={s.id} />
++              <FormInput name="newRaw" label="New raw score (0 to 100)" type="number" min={0} max={100} step="0.01" required />
++              <FormTextarea name="reason" label="Reason (shown to the student)" required rows={3} />
++            </ActionForm>
++          </Card>
++        ) : null}
++
++        {a.canInvalidate ? (
++          <Card className="space-y-3">
++            <h2 className="font-display text-lg font-extrabold">Invalidate this submission</h2>
++            <p className="text-sm text-steel">Use this for work that should not count, such as a biased peer review. It leaves the best-score calculation, its review link is closed, and the student can submit again.</p>
++            <ActionForm action={invalidateSubmission} submitLabel="Invalidate submission" pendingLabel="Saving…">
++              <input type="hidden" name="submissionId" value={s.id} />
++              <FormTextarea name="reason" label="Reason (shown to the student)" required rows={3} />
++            </ActionForm>
++          </Card>
++        ) : null}
++
++        <Card className="space-y-3">
++          <h2 className="font-display text-lg font-extrabold">{d.student.name}</h2>
++          {d.student.status === "SUSPENDED" ? (
++            <>
++              <Alert tone="warning">Suspended{d.student.suspensionReason ? `: ${d.student.suspensionReason}` : ""}.</Alert>
++              <ActionForm action={setStudentSuspension} submitLabel="Reinstate student" pendingLabel="Saving…">
++                <input type="hidden" name="studentId" value={d.student.id} /><input type="hidden" name="submissionId" value={s.id} /><input type="hidden" name="suspend" value="false" />
++              </ActionForm>
++            </>
++          ) : (
++            <ActionForm action={setStudentSuspension} submitLabel="Suspend student" pendingLabel="Saving…">
++              <input type="hidden" name="studentId" value={d.student.id} /><input type="hidden" name="submissionId" value={s.id} /><input type="hidden" name="suspend" value="true" />
++              <FormTextarea name="reason" label="Reason (shown to the student)" required rows={2} hint="A suspended student cannot submit work. They are notified." />
++            </ActionForm>
++          )}
++        </Card>
++      </div>
++    </>
++  );
++}
+diff --git a/app/(app)/reviews/page.tsx b/app/(app)/reviews/page.tsx
+new file mode 100644
+index 0000000..3936fac
+--- /dev/null
++++ b/app/(app)/reviews/page.tsx
+@@ -0,0 +1,74 @@
++import Link from "next/link";
++import { Badge, Card, EmptyState, PageHeader } from "@/shared/src/ui";
++import { Alert } from "@/shared/src/ui";
++import { formatInTimeZone } from "@/shared/src/time.ts";
++import { requireProfile } from "@/lib/auth";
++import { filterQueue, type QueueFilter } from "@/lib/review-queue";
++import { getReviewQueue } from "@/lib/reviews";
++
++export const metadata = { title: "Pending reviews" };
++export const dynamic = "force-dynamic";
++
++const NOTICE: Record<string, string> = {
++  reviewed: "Review submitted. The student has been told.",
++  spotcheck: "Spot check recorded.",
++  released: "You released the item back to the queue.",
++};
++
++export default async function ReviewsPage({ searchParams }: { searchParams: Promise<{ q?: string; kind?: string; state?: string; done?: string }> }) {
++  const me = await requireProfile();
++  const sp = await searchParams;
++  const all = await getReviewQueue(me.id);
++  const filter: QueueFilter = {
++    q: sp.q,
++    kind: sp.kind === "MODERATOR_TASK" || sp.kind === "SPOT_CHECK" ? sp.kind : "",
++    state: sp.state === "waiting" || sp.state === "claimed" ? sp.state : "",
++  };
++  const items = filterQueue(all, filter);
++  const tz = me.timezone ?? "UTC";
++  return (
++    <>
++      <PageHeader title="Pending reviews" description="Moderator-judged tasks and sampled peer reviews in the cohort courses you are assigned to, oldest first." />
++      {sp.done && NOTICE[sp.done] ? <Alert tone="success" className="mb-4">{NOTICE[sp.done]}</Alert> : null}
++
++      <form method="get" className="mb-5 flex flex-wrap items-end gap-3" role="search">
++        <label className="text-sm font-bold">Search
++          <input name="q" defaultValue={sp.q ?? ""} placeholder="Student, task, project or cohort" className="mt-1 block w-64 rounded-ui border-2 border-line px-3 py-2 font-normal" />
++        </label>
++        <label className="text-sm font-bold">Type
++          <select name="kind" defaultValue={filter.kind ?? ""} className="mt-1 block rounded-ui border-2 border-line px-3 py-2 font-normal">
++            <option value="">All</option><option value="MODERATOR_TASK">Moderator tasks</option><option value="SPOT_CHECK">Spot checks</option>
++          </select>
++        </label>
++        <label className="text-sm font-bold">Status
++          <select name="state" defaultValue={filter.state ?? ""} className="mt-1 block rounded-ui border-2 border-line px-3 py-2 font-normal">
++            <option value="">All</option><option value="waiting">Waiting</option><option value="claimed">Claimed</option>
++          </select>
++        </label>
++        <button type="submit" className="rounded-ui border-2 border-ink px-4 py-2 font-bold">Filter</button>
++      </form>
++
++      {items.length === 0 ? (
++        <EmptyState title={all.length === 0 ? "Nothing is waiting for you" : "No matches"}>
++          {all.length === 0 ? "New moderator tasks and sampled peer reviews appear here as students submit." : "Try a different search or clear the filters."}
++        </EmptyState>
++      ) : (
++        <Card className="divide-y divide-line p-0 sm:p-0">
++          <ul aria-label="Review queue">
++            {items.map((i) => (
++              <li key={`${i.kind}-${i.id}`} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4">
++                <div className="min-w-0 flex-1">
++                  <p className="font-bold">{i.studentName} <span className="font-normal text-steel">· {i.taskTitle}</span></p>
++                  <p className="text-sm text-steel">{i.projectTitle} · {i.courseName} · {i.cohortName} · queued {formatInTimeZone(i.queuedAt, tz, { withDate: true })}</p>
++                </div>
++                <Badge tone={i.kind === "SPOT_CHECK" ? "brand" : "info"}>{i.kind === "SPOT_CHECK" ? "Spot check" : "Moderator task"}</Badge>
++                {i.heldByMe ? <Badge tone="success">Claimed by you</Badge> : i.lockedByOther ? <Badge tone="warning">Claimed by {i.claimedByName}</Badge> : <Badge>Waiting</Badge>}
++                <Link href={`/reviews/${i.id}`} className="text-sm font-bold underline">Open<span className="sr-only"> {i.studentName}&rsquo;s {i.taskTitle}</span></Link>
++              </li>
++            ))}
++          </ul>
++        </Card>
++      )}
++    </>
++  );
++}
+diff --git a/lib/review-actions.ts b/lib/review-actions.ts
+new file mode 100644
+index 0000000..3fe3e20
+--- /dev/null
++++ b/lib/review-actions.ts
+@@ -0,0 +1,109 @@
++"use server";
++
++import { revalidatePath } from "next/cache";
++import { redirect } from "next/navigation";
++import { z } from "zod";
++import type { FormState } from "@/shared/src/ui/action-form";
++import { requireProfile } from "./auth";
++import { staffErrorMessage } from "./review-errors";
++import { getSupabase } from "./supabase";
++
++/**
++ * Every action here calls a database function that re-checks the caller's role and cohort-course assignment, so a
++ * crafted request for another cohort's submission is answered "not found" no matter what this file does.
++ */
++const id = z.uuid();
++const reason = z.string().trim().min(10, "Give a reason of at least 10 characters.").max(2000);
++// A blank field must never become 0: z.coerce.number() turns "" into 0, which would silently zero a student's grade.
++const rawScore = z.string().trim().min(1).transform(Number).pipe(z.number().min(0).max(100));
++const scoresSchema = z.array(z.object({ criterion_id: z.uuid(), value: z.number().min(0).max(100) })).min(1).max(50);
++
++const fail = (code: string | null | undefined): FormState => ({ ok: false, message: staffErrorMessage(code) });
++const back = (submissionId: string, extra = "") => `/reviews/${submissionId}${extra}`;
++
++function parseScores(fd: FormData): z.infer<typeof scoresSchema> | null {
++  try {
++    return scoresSchema.parse(JSON.parse(String(fd.get("scores") ?? "")));
++  } catch {
++    return null;
++  }
++}
++
++/** Take the 15 minute soft lock on a moderator-judged submission. */
++export async function claimSubmission(submissionId: string): Promise<void> {
++  const sid = id.safeParse(submissionId);
++  if (!sid.success) redirect("/reviews");
++  await requireProfile();
++  const { error } = await (await getSupabase()).rpc("claim_submission", { p_submission: sid.data });
++  redirect(back(sid.data, error ? `?error=${encodeURIComponent(error.message)}` : "?claimed=1"));
++}
++
++export async function releaseClaim(submissionId: string): Promise<void> {
++  const sid = id.safeParse(submissionId);
++  if (!sid.success) redirect("/reviews");
++  await requireProfile();
++  await (await getSupabase()).rpc("release_claim", { p_submission: sid.data });
++  redirect("/reviews?done=released");
++}
++
++export async function submitModeratorReview(_prev: FormState, fd: FormData): Promise<FormState> {
++  await requireProfile();
++  const sid = id.safeParse(fd.get("submissionId"));
++  const scores = parseScores(fd);
++  if (!sid.success || !scores) return fail("VALIDATION_FAILED");
++  const { error } = await (await getSupabase()).rpc("submit_moderator_review", { p_submission: sid.data, p_scores: scores, p_comment: String(fd.get("comment") ?? "") });
++  if (error) return fail(error.message);
++  redirect("/reviews?done=reviewed");
++}
++
++export async function submitSpotCheck(_prev: FormState, fd: FormData): Promise<FormState> {
++  await requireProfile();
++  const sid = id.safeParse(fd.get("submissionId"));
++  const scores = parseScores(fd);
++  if (!sid.success || !scores) return fail("VALIDATION_FAILED");
++  const { error } = await (await getSupabase()).rpc("submit_spot_check", { p_submission: sid.data, p_scores: scores, p_comment: String(fd.get("comment") ?? "") });
++  if (error) return fail(error.message);
++  redirect("/reviews?done=spotcheck");
++}
++
++/** Change the raw score of any graded submission. The phase multiplier still applies, and the student sees the reason. */
++export async function overrideGrade(_prev: FormState, fd: FormData): Promise<FormState> {
++  await requireProfile();
++  const sid = id.safeParse(fd.get("submissionId"));
++  const raw = rawScore.safeParse(fd.get("newRaw"));
++  const why = reason.safeParse(fd.get("reason"));
++  if (!sid.success || !raw.success) return { ok: false, message: "Enter a raw score from 0 to 100.", fieldErrors: { newRaw: ["Enter a score from 0 to 100."] } };
++  if (!why.success) return { ok: false, message: why.error.issues[0]!.message, fieldErrors: { reason: [why.error.issues[0]!.message] } };
++  const { error } = await (await getSupabase()).rpc("override_grade", { p_submission: sid.data, p_new_raw: raw.data, p_reason: why.data });
++  if (error) return fail(error.message);
++  revalidatePath(back(sid.data));
++  return { ok: true, message: "The grade was changed. The student has been told, with your reason." };
++}
++
++/** Discard a submission, for example a biased peer review. It leaves the best-score calculation and the student may submit again. */
++export async function invalidateSubmission(_prev: FormState, fd: FormData): Promise<FormState> {
++  await requireProfile();
++  const sid = id.safeParse(fd.get("submissionId"));
++  const why = reason.safeParse(fd.get("reason"));
++  if (!sid.success) return fail("NOT_FOUND");
++  if (!why.success) return { ok: false, message: why.error.issues[0]!.message, fieldErrors: { reason: [why.error.issues[0]!.message] } };
++  const { error } = await (await getSupabase()).rpc("invalidate_submission", { p_submission: sid.data, p_reason: why.data });
++  if (error) return fail(error.message);
++  revalidatePath(back(sid.data));
++  return { ok: true, message: "The submission was invalidated. The student has been told and can submit again." };
++}
++
++/** Suspend or reinstate a student, with a mandatory reason when suspending. */
++export async function setStudentSuspension(_prev: FormState, fd: FormData): Promise<FormState> {
++  await requireProfile();
++  const student = id.safeParse(fd.get("studentId"));
++  const back_ = id.safeParse(fd.get("submissionId"));
++  const suspend = fd.get("suspend") === "true";
++  const why = z.string().trim().min(5, "Give a reason of at least 5 characters.").max(2000).safeParse(fd.get("reason"));
++  if (!student.success) return fail("NOT_FOUND");
++  if (suspend && !why.success) return { ok: false, message: why.error.issues[0]!.message, fieldErrors: { reason: [why.error.issues[0]!.message] } };
++  const { error } = await (await getSupabase()).rpc("set_student_suspension", { p_student: student.data, p_suspended: suspend, p_reason: suspend && why.success ? why.data : null });
++  if (error) return fail(error.message);
++  if (back_.success) revalidatePath(back(back_.data));
++  return { ok: true, message: suspend ? "The student is suspended and has been notified." : "The student is reinstated and has been notified." };
++}
+diff --git a/lib/review-errors.ts b/lib/review-errors.ts
+new file mode 100644
+index 0000000..07399b3
+--- /dev/null
++++ b/lib/review-errors.ts
+@@ -0,0 +1,13 @@
++/** What staff are told for each API error code of the human-judging functions (spec 17). Unknown errors stay generic. */
++export const STAFF_ERROR_MESSAGES: Record<string, string> = {
++  NOT_FOUND: "That item doesn't exist, or it isn't in a cohort course you are assigned to.",
++  CONFLICT: "That can't be done in the item's current state. Someone else may have claimed or changed it. Refresh and try again.",
++  VALIDATION_FAILED: "Check the form: every criterion needs a score from 0 to 100, and reasons need at least 10 characters (5 for a suspension).",
++  ALREADY_REVIEWED: "You have already reviewed this submission.",
++  UNAUTHENTICATED: "Your session has ended. Sign in again.",
++};
++export const GENERIC_STAFF_ERROR = "Something went wrong. Try again in a moment.";
++
++export function staffErrorMessage(code: string | null | undefined): string {
++  return (code && STAFF_ERROR_MESSAGES[code]) || GENERIC_STAFF_ERROR;
++}
+diff --git a/lib/review-queue.ts b/lib/review-queue.ts
+new file mode 100644
+index 0000000..97afd7c
+--- /dev/null
++++ b/lib/review-queue.ts
+@@ -0,0 +1,114 @@
++import type { JudgingMode } from "@/shared/src/constants.ts";
++import type { SubmissionStatus } from "@/shared/src/student/scores.ts";
++
++/** Pure logic for the review queue and for which actions a staff member may take on a submission. The database enforces all of it again. */
++
++type One<T> = T | T[] | null | undefined;
++const one = <T,>(v: One<T>): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
++
++export type QueueRow = {
++  id: string;
++  status: SubmissionStatus;
++  queued_at: string;
++  claimed_by: string | null;
++  claim_expires_at: string | null;
++  student: One<{ name: string | null }>;
++  claimer: One<{ name: string | null }>;
++  tasks: One<{ title: string; judging_mode: JudgingMode; projects: One<{ title: string }> }>;
++  cohort_projects: One<{ cohort_courses: One<{ cohorts: One<{ name: string }>; courses: One<{ name: string }> }> }>;
++};
++
++export type QueueItem = {
++  id: string;
++  kind: "MODERATOR_TASK" | "SPOT_CHECK";
++  studentName: string;
++  taskTitle: string;
++  projectTitle: string;
++  cohortName: string;
++  courseName: string;
++  status: SubmissionStatus;
++  queuedAt: string;
++  claimedByName: string | null;
++  /** Held by someone else right now (the 15 minute soft lock has not expired). */
++  lockedByOther: boolean;
++  heldByMe: boolean;
++};
++
++const lockActive = (expires: string | null, now: Date) => expires !== null && Date.parse(expires) > now.getTime();
++
++export function toQueueItems(rows: ReadonlyArray<QueueRow>, kind: QueueItem["kind"], meId: string, now: Date): QueueItem[] {
++  return rows.map((r) => {
++    const task = one(r.tasks);
++    const cc = one(one(r.cohort_projects)?.cohort_courses);
++    const active = r.status === "IN_REVIEW" && lockActive(r.claim_expires_at, now);
++    return {
++      id: r.id,
++      kind,
++      studentName: one(r.student)?.name ?? "Unknown student",
++      taskTitle: task?.title ?? "Task",
++      projectTitle: one(task?.projects)?.title ?? "Project",
++      cohortName: one(cc?.cohorts)?.name ?? "",
++      courseName: one(cc?.courses)?.name ?? "",
++      status: r.status,
++      queuedAt: r.queued_at,
++      claimedByName: active ? (one(r.claimer)?.name ?? "A moderator") : null,
++      lockedByOther: active && r.claimed_by !== meId,
++      heldByMe: active && r.claimed_by === meId,
++    };
++  });
++}
++
++/** Oldest first (spec 10.1), with spot checks after the moderator tasks they sit beside. */
++export function sortQueue(items: ReadonlyArray<QueueItem>): QueueItem[] {
++  return [...items].sort((a, b) => Date.parse(a.queuedAt) - Date.parse(b.queuedAt));
++}
++
++export type QueueFilter = { q?: string; kind?: QueueItem["kind"] | ""; state?: "waiting" | "claimed" | "" };
++export function filterQueue(items: ReadonlyArray<QueueItem>, f: QueueFilter): QueueItem[] {
++  const q = f.q?.trim().toLowerCase();
++  return items.filter((i) => {
++    if (f.kind && i.kind !== f.kind) return false;
++    if (f.state === "claimed" && !(i.lockedByOther || i.heldByMe)) return false;
++    if (f.state === "waiting" && (i.lockedByOther || i.heldByMe)) return false;
++    if (q && ![i.studentName, i.taskTitle, i.projectTitle, i.cohortName, i.courseName].some((s) => s.toLowerCase().includes(q))) return false;
++    return true;
++  });
++}
++
++export type DetailState = {
++  status: SubmissionStatus;
++  judgingMode: JudgingMode;
++  spotCheck: boolean;
++  judgedByKind: "ARBITER" | "PEER" | "MODERATOR" | null;
++  claimedBy: string | null;
++  claimExpiresAt: string | null;
++  /** The signed-in moderator has already spot checked it. */
++  spotCheckedByMe: boolean;
++};
++
++export type StaffActions = {
++  canClaim: boolean;
++  canRelease: boolean;
++  canReview: boolean;
++  lockedByOther: boolean;
++  canSpotCheck: boolean;
++  canOverride: boolean;
++  canInvalidate: boolean;
++};
++
++/** Which buttons to show. These mirror the database rules, which remain the real gate. */
++export function availableActions(s: DetailState, meId: string, now: Date): StaffActions {
++  const waitingForMod = s.judgingMode === "MODERATOR" && (s.status === "AWAITING_REVIEW" || s.status === "IN_REVIEW");
++  const active = s.status === "IN_REVIEW" && lockActive(s.claimExpiresAt, now);
++  const mine = active && s.claimedBy === meId;
++  return {
++    canClaim: waitingForMod && !active,
++    canRelease: mine,
++    canReview: waitingForMod && mine,
++    lockedByOther: waitingForMod && active && !mine,
++    canSpotCheck: s.status === "REVIEWED" && s.judgedByKind === "PEER" && s.spotCheck && !s.spotCheckedByMe,
++    canOverride: s.status === "COMPLETED" || s.status === "REVIEWED",
++    // A worker owns FETCHING, TESTING and ANALYZING until it finishes (the database refuses those too).
++    canInvalidate: ["COMPLETED", "REVIEWED", "QUEUED", "SUBMITTED", "AWAITING_REVIEW", "IN_REVIEW"].includes(s.status),
++  };
++}
+diff --git a/lib/reviews.ts b/lib/reviews.ts
+new file mode 100644
+index 0000000..725aadb
+--- /dev/null
++++ b/lib/reviews.ts
+@@ -0,0 +1,90 @@
++import type { JudgingMode } from "@/shared/src/constants.ts";
++import type { ReviewCriterion } from "@/shared/src/student/review-form";
++import { toJudgementModel } from "@/shared/src/student/scores-mappers.ts";
++import type { JudgementModel, SubmissionStatus } from "@/shared/src/student/scores.ts";
++import type { SubmissionRow } from "@/shared/src/supabase/database.types.ts";
++import { sortQueue, toQueueItems, type DetailState, type QueueItem, type QueueRow } from "./review-queue";
++import { getSupabase } from "./supabase";
++
++const QUEUE_SELECT =
++  "id, status, queued_at, claimed_by, claim_expires_at, student:profiles!submissions_student_id_fkey(name), claimer:profiles!submissions_claimed_by_fkey(name)," +
++  " tasks!inner(title, judging_mode, projects(title)), cohort_projects(cohort_courses(cohorts(name), courses(name)))";
++
++/** Everything waiting for this person: moderator-judged tasks, and sampled peer reviews that still need a spot check. Row Level Security limits it to their assigned cohort courses. */
++export async function getReviewQueue(meId: string): Promise<QueueItem[]> {
++  const sb = await getSupabase();
++  const now = new Date();
++  const [waiting, sampled] = await Promise.all([
++    sb.from("submissions").select(QUEUE_SELECT).in("status", ["AWAITING_REVIEW", "IN_REVIEW"]).eq("tasks.judging_mode", "MODERATOR").order("queued_at", { ascending: true }).limit(300),
++    sb.from("submissions").select(QUEUE_SELECT).eq("spot_check", true).eq("status", "REVIEWED").eq("judged_by_kind", "PEER").order("queued_at", { ascending: true }).limit(300),
++  ]);
++  const sampledRows = (sampled.data ?? []) as unknown as QueueRow[];
++  const done = new Set<string>();
++  if (sampledRows.length > 0) {
++    const { data } = await sb.from("reviews").select("submission_id").eq("is_spot_check", true).in("submission_id", sampledRows.map((r) => r.id));
++    for (const r of (data ?? []) as Array<{ submission_id: string }>) done.add(r.submission_id);
++  }
++  return sortQueue([
++    ...toQueueItems((waiting.data ?? []) as unknown as QueueRow[], "MODERATOR_TASK", meId, now),
++    ...toQueueItems(sampledRows.filter((r) => !done.has(r.id)), "SPOT_CHECK", meId, now),
++  ]);
++}
++
++export type ReviewDetail = {
++  submission: SubmissionRow;
++  state: DetailState;
++  task: { id: string; title: string; judgingMode: JudgingMode; descriptionMarkdown: string };
++  projectTitle: string;
++  cohortName: string;
++  courseName: string;
++  student: { id: string; name: string; status: "ACTIVE" | "SUSPENDED"; suspensionReason: string | null };
++  criteria: ReviewCriterion[];
++  judgement: JudgementModel;
++  claimedByName: string | null;
++};
++
++type One<T> = T | T[] | null | undefined;
++const one = <T,>(v: One<T>): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
++
++/** One submission with everything the review screen needs, or null when it doesn't exist or isn't in the staff member's courses. */
++export async function getReviewDetail(submissionId: string, meId: string): Promise<ReviewDetail | null> {
++  const sb = await getSupabase();
++  const { data: s } = await sb.from("submissions").select("*").eq("id", submissionId).maybeSingle();
++  if (!s) return null;
++  const submission = s as SubmissionRow;
++  const [task, student, cp, criteria, judgement, myCheck, claimer] = await Promise.all([
++    sb.from("tasks").select("id, title, judging_mode, description_markdown, projects(title)").eq("id", submission.task_id).maybeSingle(),
++    sb.from("profiles").select("id, name, status, suspension_reason").eq("id", submission.student_id).maybeSingle(),
++    sb.from("cohort_projects").select("cohort_courses(cohorts(name), courses(name))").eq("id", submission.cohort_project_id).maybeSingle(),
++    sb.from("rubric_criteria").select("id, label, description, weight, sort_order").eq("task_id", submission.task_id).order("sort_order"),
++    sb.rpc("my_submission_review", { p_submission: submissionId }),
++    sb.from("reviews").select("id").eq("submission_id", submissionId).eq("reviewer_id", meId).eq("is_spot_check", true).maybeSingle(),
++    submission.claimed_by ? sb.from("profiles").select("name").eq("id", submission.claimed_by).maybeSingle() : Promise.resolve({ data: null }),
++  ]);
++  if (!task.data || !student.data) return null;
++  const t = task.data as unknown as { id: string; title: string; judging_mode: JudgingMode; description_markdown: string; projects: One<{ title: string }> };
++  const cc = one((cp.data as unknown as { cohort_courses: One<{ cohorts: One<{ name: string }>; courses: One<{ name: string }> }> } | null)?.cohort_courses);
++  const st = student.data as { id: string; name: string; status: "ACTIVE" | "SUSPENDED"; suspension_reason: string | null };
++  return {
++    submission,
++    state: {
++      status: submission.status as SubmissionStatus,
++      judgingMode: t.judging_mode,
++      spotCheck: submission.spot_check,
++      judgedByKind: submission.judged_by_kind,
++      claimedBy: submission.claimed_by,
++      claimExpiresAt: submission.claim_expires_at,
++      spotCheckedByMe: Boolean(myCheck.data),
++    },
++    task: { id: t.id, title: t.title, judgingMode: t.judging_mode, descriptionMarkdown: t.description_markdown ?? "" },
++    projectTitle: one(t.projects)?.title ?? "Project",
++    cohortName: one(cc?.cohorts)?.name ?? "",
++    courseName: one(cc?.courses)?.name ?? "",
++    student: { id: st.id, name: st.name, status: st.status, suspensionReason: st.suspension_reason },
++    criteria: ((criteria.data ?? []) as Array<{ id: string; label: string; description: string; weight: number | string }>).map((c) => ({
++      id: c.id, label: c.label, description: c.description ?? "", weight: Number(c.weight),
++    })),
++    judgement: toJudgementModel((judgement.data ?? null) as Parameters<typeof toJudgementModel>[0]),
++    claimedByName: (claimer.data as { name: string } | null)?.name ?? null,
++  };
++}
+diff --git a/tests/review-actions.test.ts b/tests/review-actions.test.ts
+new file mode 100644
+index 0000000..07f1229
+--- /dev/null
++++ b/tests/review-actions.test.ts
+@@ -0,0 +1,138 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const rpcCalls: Array<[string, Record<string, unknown>]> = [];
++let rpcResults: Record<string, { data?: unknown; error?: { message: string } | null }> = {};
++vi.mock("@/lib/supabase", () => ({
++  getSupabase: async () => ({ rpc: (n: string, a: Record<string, unknown>) => { rpcCalls.push([n, a]); return Promise.resolve(rpcResults[n] ?? { data: null, error: null }); } }),
++}));
++const requireProfile = vi.fn(async () => ({ id: "mod-1", role: "MODERATOR" }));
++vi.mock("@/lib/auth", () => ({ requireProfile: () => requireProfile() }));
++vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
++vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error(`REDIRECT:${url}`); } }));
++
++import {
++  claimSubmission, invalidateSubmission, overrideGrade, releaseClaim, setStudentSuspension, submitModeratorReview, submitSpotCheck,
++} from "@/lib/review-actions";
++import { staffErrorMessage } from "@/lib/review-errors";
++
++const SUB = crypto.randomUUID();
++const STU = crypto.randomUUID();
++const C1 = crypto.randomUUID();
++const C2 = crypto.randomUUID();
++const form = (o: Record<string, string>) => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.set(k, v); return f; };
++const scores = JSON.stringify([{ criterion_id: C1, value: 80 }, { criterion_id: C2, value: 60 }]);
++
++beforeEach(() => { rpcCalls.length = 0; rpcResults = {}; requireProfile.mockClear(); });
++
++describe("claim and release", () => {
++  it("claims through the database and returns to the item", async () => {
++    await expect(claimSubmission(SUB)).rejects.toThrow(`REDIRECT:/reviews/${SUB}?claimed=1`);
++    expect(rpcCalls).toEqual([["claim_submission", { p_submission: SUB }]]);
++  });
++  it("passes a refusal back as an error code for the page to explain", async () => {
++    rpcResults = { claim_submission: { data: null, error: { message: "CONFLICT" } } };
++    await expect(claimSubmission(SUB)).rejects.toThrow(`REDIRECT:/reviews/${SUB}?error=CONFLICT`);
++  });
++  it("sends a malformed id to the queue without calling the database", async () => {
++    await expect(claimSubmission("nope")).rejects.toThrow("REDIRECT:/reviews");
++    await expect(releaseClaim("nope")).rejects.toThrow("REDIRECT:/reviews");
++    expect(rpcCalls).toHaveLength(0);
++  });
++  it("releases and confirms", async () => {
++    await expect(releaseClaim(SUB)).rejects.toThrow("REDIRECT:/reviews?done=released");
++    expect(rpcCalls).toEqual([["release_claim", { p_submission: SUB }]]);
++  });
++});
++
++describe("submitModeratorReview and submitSpotCheck", () => {
++  it("sends the rubric scores and comment to the database and returns to the queue", async () => {
++    await expect(submitModeratorReview(null, form({ submissionId: SUB, scores, comment: "Solid." }))).rejects.toThrow("REDIRECT:/reviews?done=reviewed");
++    expect(rpcCalls).toEqual([["submit_moderator_review", { p_submission: SUB, p_scores: JSON.parse(scores), p_comment: "Solid." }]]);
++  });
++  it("records a spot check", async () => {
++    await expect(submitSpotCheck(null, form({ submissionId: SUB, scores, comment: "" }))).rejects.toThrow("REDIRECT:/reviews?done=spotcheck");
++    expect(rpcCalls[0]![0]).toBe("submit_spot_check");
++  });
++  it.each([
++    ["a bad submission id", { submissionId: "x", scores }],
++    ["scores that are not JSON", { submissionId: SUB, scores: "{oops" }],
++    ["a value above 100", { submissionId: SUB, scores: JSON.stringify([{ criterion_id: C1, value: 101 }]) }],
++    ["no scores", { submissionId: SUB, scores: "[]" }],
++  ])("rejects %s before touching the database", async (_l, fields) => {
++    expect(await submitModeratorReview(null, form(fields))).toMatchObject({ ok: false });
++    expect(await submitSpotCheck(null, form(fields))).toMatchObject({ ok: false });
++    expect(rpcCalls).toHaveLength(0);
++  });
++  it("shows a conflict (someone else holds the lock) as a plain message", async () => {
++    rpcResults = { submit_moderator_review: { data: null, error: { message: "CONFLICT" } } };
++    expect(await submitModeratorReview(null, form({ submissionId: SUB, scores }))).toEqual({ ok: false, message: staffErrorMessage("CONFLICT") });
++  });
++});
++
++describe("overrideGrade", () => {
++  it("overrides with a reason and confirms", async () => {
++    expect(await overrideGrade(null, form({ submissionId: SUB, newRaw: "50", reason: "Rubric applied again after review." }))).toMatchObject({ ok: true });
++    expect(rpcCalls).toEqual([["override_grade", { p_submission: SUB, p_new_raw: 50, p_reason: "Rubric applied again after review." }]]);
++  });
++  it.each([["a short reason", { newRaw: "50", reason: "short" }], ["a score above 100", { newRaw: "101", reason: "A long enough reason." }], ["a negative score", { newRaw: "-1", reason: "A long enough reason." }], ["a blank score", { newRaw: "", reason: "A long enough reason." }], ["a score of only spaces", { newRaw: "   ", reason: "A long enough reason." }], ["a non-numeric score", { newRaw: "abc", reason: "A long enough reason." }]])(
++    "rejects %s with a message on the field",
++    async (_l, f) => {
++      const r = await overrideGrade(null, form({ submissionId: SUB, ...f }));
++      expect(r).toMatchObject({ ok: false });
++      expect(Object.keys(r?.fieldErrors ?? {}).length).toBeGreaterThan(0);
++      expect(rpcCalls).toHaveLength(0);
++    },
++  );
++  it("reports the database's refusal, e.g. an ungraded submission", async () => {
++    rpcResults = { override_grade: { data: null, error: { message: "CONFLICT" } } };
++    expect(await overrideGrade(null, form({ submissionId: SUB, newRaw: "50", reason: "A long enough reason." }))).toEqual({ ok: false, message: staffErrorMessage("CONFLICT") });
++  });
++});
++
++describe("invalidateSubmission", () => {
++  it("invalidates with a reason", async () => {
++    expect(await invalidateSubmission(null, form({ submissionId: SUB, reason: "Copied from another student." }))).toMatchObject({ ok: true });
++    expect(rpcCalls).toEqual([["invalidate_submission", { p_submission: SUB, p_reason: "Copied from another student." }]]);
++  });
++  it("needs a reason and a valid id", async () => {
++    expect(await invalidateSubmission(null, form({ submissionId: SUB, reason: "no" }))).toMatchObject({ ok: false });
++    expect(await invalidateSubmission(null, form({ submissionId: "x", reason: "A long enough reason." }))).toMatchObject({ ok: false });
++    expect(rpcCalls).toHaveLength(0);
++  });
++});
++
++describe("setStudentSuspension", () => {
++  it("suspends with a reason", async () => {
++    expect(await setStudentSuspension(null, form({ studentId: STU, submissionId: SUB, suspend: "true", reason: "Repeated plagiarism." }))).toMatchObject({ ok: true });
++    expect(rpcCalls).toEqual([["set_student_suspension", { p_student: STU, p_suspended: true, p_reason: "Repeated plagiarism." }]]);
++  });
++  it("refuses to suspend without a reason", async () => {
++    expect(await setStudentSuspension(null, form({ studentId: STU, suspend: "true", reason: " " }))).toMatchObject({ ok: false });
++    expect(rpcCalls).toHaveLength(0);
++  });
++  it("reinstates without needing a reason, sending none", async () => {
++    expect(await setStudentSuspension(null, form({ studentId: STU, suspend: "false" }))).toMatchObject({ ok: true });
++    expect(rpcCalls).toEqual([["set_student_suspension", { p_student: STU, p_suspended: false, p_reason: null }]]);
++  });
++  it("treats anything but the exact word true as reinstating, never as suspending", async () => {
++    await setStudentSuspension(null, form({ studentId: STU, suspend: "TRUE", reason: "Whatever reason." }));
++    expect(rpcCalls[0]![1]).toMatchObject({ p_suspended: false });
++  });
++  it("answers 'not found' for a student outside the moderator's courses, as the database does", async () => {
++    rpcResults = { set_student_suspension: { data: null, error: { message: "NOT_FOUND" } } };
++    expect(await setStudentSuspension(null, form({ studentId: STU, suspend: "true", reason: "Not my cohort." }))).toEqual({ ok: false, message: staffErrorMessage("NOT_FOUND") });
++  });
++});
++
++describe("every action needs a signed-in staff member first", () => {
++  it("stops before the database when the session guard redirects", async () => {
++    requireProfile.mockRejectedValue(new Error("REDIRECT:/login"));
++    await expect(overrideGrade(null, form({ submissionId: SUB, newRaw: "50", reason: "A long enough reason." }))).rejects.toThrow("REDIRECT:/login");
++    await expect(invalidateSubmission(null, form({ submissionId: SUB, reason: "A long enough reason." }))).rejects.toThrow("REDIRECT:/login");
++    await expect(setStudentSuspension(null, form({ studentId: STU, suspend: "false" }))).rejects.toThrow("REDIRECT:/login");
++    await expect(submitModeratorReview(null, form({ submissionId: SUB, scores }))).rejects.toThrow("REDIRECT:/login");
++    await expect(claimSubmission(SUB)).rejects.toThrow("REDIRECT:/login");
++    expect(rpcCalls).toHaveLength(0);
++    requireProfile.mockImplementation(async () => ({ id: "mod-1", role: "MODERATOR" }));
++  });
++});
+diff --git a/tests/review-queue.test.ts b/tests/review-queue.test.ts
+new file mode 100644
+index 0000000..a8e4f93
+--- /dev/null
++++ b/tests/review-queue.test.ts
+@@ -0,0 +1,103 @@
++import { describe, expect, it } from "vitest";
++import { availableActions, filterQueue, sortQueue, toQueueItems, type DetailState, type QueueRow } from "@/lib/review-queue";
++import { GENERIC_STAFF_ERROR, STAFF_ERROR_MESSAGES, staffErrorMessage } from "@/lib/review-errors";
++
++const NOW = new Date("2026-12-12T10:00:00Z");
++const ME = "mod-1";
++const row = (o: Partial<QueueRow> = {}): QueueRow => ({
++  id: "s1", status: "AWAITING_REVIEW", queued_at: "2026-12-12T08:00:00Z", claimed_by: null, claim_expires_at: null,
++  student: { name: "Ada Obi" }, claimer: null,
++  tasks: { title: "Essay", judging_mode: "MODERATOR", projects: { title: "Project 1" } },
++  cohort_projects: { cohort_courses: { cohorts: { name: "Cohort A" }, courses: { name: "Backend" } } }, ...o,
++});
++
++describe("toQueueItems", () => {
++  it("flattens the joined row, including the array shape PostgREST can return", () => {
++    const [i] = toQueueItems([row({ student: [{ name: "Ada Obi" }], tasks: [{ title: "Essay", judging_mode: "MODERATOR", projects: [{ title: "Project 1" }] }] })], "MODERATOR_TASK", ME, NOW);
++    expect(i).toMatchObject({ studentName: "Ada Obi", taskTitle: "Essay", projectTitle: "Project 1", cohortName: "Cohort A", courseName: "Backend", lockedByOther: false, heldByMe: false });
++  });
++  it("shows a live claim as held by me or by someone else, and an expired one as free", () => {
++    const live = "2026-12-12T10:10:00Z";
++    const mine = toQueueItems([row({ status: "IN_REVIEW", claimed_by: ME, claim_expires_at: live, claimer: { name: "Me" } })], "MODERATOR_TASK", ME, NOW)[0]!;
++    const theirs = toQueueItems([row({ status: "IN_REVIEW", claimed_by: "mod-2", claim_expires_at: live, claimer: { name: "Mo Dera" } })], "MODERATOR_TASK", ME, NOW)[0]!;
++    const stale = toQueueItems([row({ status: "IN_REVIEW", claimed_by: "mod-2", claim_expires_at: "2026-12-12T09:00:00Z", claimer: { name: "Mo Dera" } })], "MODERATOR_TASK", ME, NOW)[0]!;
++    expect(mine).toMatchObject({ heldByMe: true, lockedByOther: false });
++    expect(theirs).toMatchObject({ heldByMe: false, lockedByOther: true, claimedByName: "Mo Dera" });
++    expect(stale).toMatchObject({ heldByMe: false, lockedByOther: false, claimedByName: null });
++  });
++  it("falls back to readable labels when a join is missing", () => {
++    const [i] = toQueueItems([row({ student: null, tasks: null, cohort_projects: null })], "SPOT_CHECK", ME, NOW);
++    expect(i).toMatchObject({ studentName: "Unknown student", taskTitle: "Task", projectTitle: "Project", cohortName: "", kind: "SPOT_CHECK" });
++  });
++});
++
++describe("sortQueue and filterQueue", () => {
++  const items = toQueueItems(
++    [row({ id: "b", queued_at: "2026-12-12T09:00:00Z", student: { name: "Bola" } }), row({ id: "a", queued_at: "2026-12-12T07:00:00Z" }),
++     row({ id: "c", status: "IN_REVIEW", claimed_by: "mod-2", claim_expires_at: "2026-12-12T10:10:00Z", queued_at: "2026-12-12T08:00:00Z", student: { name: "Chidi" }, claimer: { name: "Mo" } })],
++    "MODERATOR_TASK", ME, NOW,
++  );
++  it("puts the oldest first (spec 10.1)", () => {
++    expect(sortQueue(items).map((i) => i.id)).toEqual(["a", "c", "b"]);
++  });
++  it("searches student, task, project, cohort and course, ignoring case", () => {
++    expect(filterQueue(items, { q: "bola" }).map((i) => i.id)).toEqual(["b"]);
++    expect(filterQueue(items, { q: "BACKEND" })).toHaveLength(3);
++    expect(filterQueue(items, { q: "nothing like this" })).toHaveLength(0);
++  });
++  it("filters by waiting or claimed and by type", () => {
++    expect(filterQueue(items, { state: "claimed" }).map((i) => i.id)).toEqual(["c"]);
++    expect(filterQueue(items, { state: "waiting" }).map((i) => i.id).sort()).toEqual(["a", "b"]);
++    expect(filterQueue(items, { kind: "SPOT_CHECK" })).toHaveLength(0);
++  });
++});
++
++describe("availableActions", () => {
++  const base: DetailState = { status: "AWAITING_REVIEW", judgingMode: "MODERATOR", spotCheck: false, judgedByKind: null, claimedBy: null, claimExpiresAt: null, spotCheckedByMe: false };
++  const live = "2026-12-12T10:10:00Z";
++  const stale = "2026-12-12T09:50:00Z";
++  it("lets a moderator claim an unclaimed moderator task, but not review it before claiming", () => {
++    expect(availableActions(base, ME, NOW)).toMatchObject({ canClaim: true, canReview: false, canRelease: false, lockedByOther: false, canInvalidate: true, canOverride: false });
++  });
++  it("lets the claimant review and release it", () => {
++    expect(availableActions({ ...base, status: "IN_REVIEW", claimedBy: ME, claimExpiresAt: live }, ME, NOW)).toMatchObject({ canClaim: false, canReview: true, canRelease: true });
++  });
++  it("shows another moderator's live lock as locked, and takes over an expired one", () => {
++    expect(availableActions({ ...base, status: "IN_REVIEW", claimedBy: "mod-2", claimExpiresAt: live }, ME, NOW)).toMatchObject({ lockedByOther: true, canClaim: false, canReview: false });
++    expect(availableActions({ ...base, status: "IN_REVIEW", claimedBy: "mod-2", claimExpiresAt: stale }, ME, NOW)).toMatchObject({ lockedByOther: false, canClaim: true });
++  });
++  it("offers a spot check only for a sampled, peer-reviewed submission this person has not checked", () => {
++    const sampled: DetailState = { ...base, judgingMode: "PEER", status: "REVIEWED", judgedByKind: "PEER", spotCheck: true };
++    expect(availableActions(sampled, ME, NOW)).toMatchObject({ canSpotCheck: true, canOverride: true, canClaim: false });
++    expect(availableActions({ ...sampled, spotCheckedByMe: true }, ME, NOW).canSpotCheck).toBe(false);
++    expect(availableActions({ ...sampled, spotCheck: false }, ME, NOW).canSpotCheck).toBe(false);
++    expect(availableActions({ ...sampled, judgedByKind: "MODERATOR" }, ME, NOW).canSpotCheck).toBe(false);
++  });
++  it("allows overrides only on graded work", () => {
++    for (const status of ["COMPLETED", "REVIEWED"] as const) expect(availableActions({ ...base, judgingMode: "ARBITER", status }, ME, NOW).canOverride).toBe(true);
++    for (const status of ["QUEUED", "TESTING", "AWAITING_REVIEW", "CANCELLED", "FETCH_FAILED"] as const) expect(availableActions({ ...base, judgingMode: "ARBITER", status }, ME, NOW).canOverride).toBe(false);
++  });
++  it("never offers invalidation while a worker owns the submission, or once it is out of play", () => {
++    for (const status of ["FETCHING", "TESTING", "ANALYZING", "CANCELLED", "FETCH_FAILED", "SYSTEM_ERROR"] as const) {
++      expect(availableActions({ ...base, judgingMode: "ARBITER", status }, ME, NOW).canInvalidate).toBe(false);
++    }
++    for (const status of ["COMPLETED", "REVIEWED", "QUEUED", "SUBMITTED", "AWAITING_REVIEW", "IN_REVIEW"] as const) {
++      expect(availableActions({ ...base, status }, ME, NOW).canInvalidate).toBe(true);
++    }
++  });
++  it("does not offer claiming on peer or Arbiter tasks", () => {
++    expect(availableActions({ ...base, judgingMode: "PEER" }, ME, NOW).canClaim).toBe(false);
++    expect(availableActions({ ...base, judgingMode: "ARBITER", status: "QUEUED" }, ME, NOW).canClaim).toBe(false);
++  });
++});
++
++describe("staffErrorMessage", () => {
++  it("explains known codes and keeps unknown ones generic", () => {
++    for (const code of Object.keys(STAFF_ERROR_MESSAGES)) expect(staffErrorMessage(code)).toBe(STAFF_ERROR_MESSAGES[code]);
++    expect(staffErrorMessage('new row violates row-level security policy for table "reviews"')).toBe(GENERIC_STAFF_ERROR);
++    expect(staffErrorMessage(null)).toBe(GENERIC_STAFF_ERROR);
++  });
++  it("never suggests a cohort exists when it is not found", () => {
++    expect(staffErrorMessage("NOT_FOUND")).toContain("isn't in a cohort course you are assigned to");
++  });
++});
