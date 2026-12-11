@@ -8,6 +8,7 @@ const adminNav: NavItem[] = [
   { href: "/cohorts", label: "Cohorts", icon: "cohorts" },
   { href: "/courses", label: "Courses", icon: "courses" },
   { href: "/reviews", label: "Reviews", icon: "student" },
+  { href: "/class-links", label: "Class links", icon: "calendar" },
   { href: "/holidays", label: "Holidays", icon: "calendar" },
   { href: "/users", label: "Users", icon: "users" },
   { href: "/interest", label: "Interest", icon: "interest" },
@@ -16,6 +17,7 @@ const adminNav: NavItem[] = [
 const moderatorNav: NavItem[] = [
   { href: "/", label: "Overview", icon: "dashboard" },
   { href: "/reviews", label: "Reviews", icon: "student" },
+  { href: "/class-links", label: "Class links", icon: "calendar" },
 ];
 
 export const dynamic = "force-dynamic"; // always per-request: depends on the signed-in user

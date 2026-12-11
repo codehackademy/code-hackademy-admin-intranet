@@ -1,0 +1,331 @@
+diff --git a/app/(app)/github-requests/page.tsx b/app/(app)/github-requests/page.tsx
+new file mode 100644
+index 0000000..5ed844d
+--- /dev/null
++++ b/app/(app)/github-requests/page.tsx
+@@ -0,0 +1,77 @@
++import { Badge, Card, EmptyState, PageHeader } from "@/shared/src/ui";
++import { ActionForm, FormTextarea } from "@/shared/src/ui/action-form";
++import { formatInTimeZone } from "@/shared/src/time.ts";
++import { requireProfile } from "@/lib/auth";
++import { decideGithubRequest } from "@/lib/github-request-actions";
++import { getGithubRequestLists } from "@/lib/github-requests";
++
++export const metadata = { title: "GitHub username requests" };
++export const dynamic = "force-dynamic";
++
++export default async function GithubRequestsPage() {
++  const me = await requireProfile();
++  const tz = me.timezone ?? "UTC";
++  const { pending, decided } = await getGithubRequestLists();
++  return (
++    <>
++      <PageHeader title="GitHub username requests" description="Students cannot edit their GitHub username. Check that the new account is theirs before you approve." />
++      <div className="space-y-8">
++        <section aria-labelledby="pending-h" className="space-y-3">
++          <h2 id="pending-h" className="font-display text-xl font-extrabold">Waiting for you ({pending.length})</h2>
++          {pending.length === 0 ? (
++            <EmptyState title="No requests waiting">Requests from your students appear here.</EmptyState>
++          ) : (
++            <ul className="space-y-4">
++              {pending.map((r) => (
++                <li key={r.id}>
++                  <Card className="space-y-4">
++                    <div>
++                      <p className="font-bold">{r.studentName}</p>
++                      <p className="text-sm">
++                        <span className="font-mono">{r.oldUsername ?? "none"}</span> &rarr; <span className="font-mono font-bold">{r.newUsername}</span>{" "}
++                        {r.profileUrl ? <a href={r.profileUrl} target="_blank" rel="noopener noreferrer" className="underline">View on GitHub<span className="sr-only"> (opens in a new tab)</span></a> : null}
++                      </p>
++                      <p className="text-xs text-steel">Asked {formatInTimeZone(r.requestedAt, tz, { withDate: true })}. This has not been checked against GitHub automatically.</p>
++                      {r.reason ? <p className="mt-2 rounded-ui bg-ink/5 p-3 text-sm">{r.reason}</p> : null}
++                    </div>
++                    <div className="grid gap-4 md:grid-cols-2">
++                      <ActionForm action={decideGithubRequest} submitLabel="Approve" pendingLabel="Approving…">
++                        <input type="hidden" name="id" value={r.id} /><input type="hidden" name="approve" value="true" />
++                        <FormTextarea name="note" label="Note to the student (optional)" rows={2} maxLength={500} />
++                      </ActionForm>
++                      <ActionForm action={decideGithubRequest} submitLabel="Decline" pendingLabel="Declining…">
++                        <input type="hidden" name="id" value={r.id} /><input type="hidden" name="approve" value="false" />
++                        <FormTextarea name="note" label="Why it is declined (shown to the student)" required rows={2} maxLength={500} />
++                      </ActionForm>
++                    </div>
++                  </Card>
++                </li>
++              ))}
++            </ul>
++          )}
++        </section>
++
++        <section aria-labelledby="decided-h" className="space-y-3">
++          <h2 id="decided-h" className="font-display text-xl font-extrabold">Recently decided</h2>
++          {decided.length === 0 ? (
++            <p className="text-sm text-steel">Nothing decided yet.</p>
++          ) : (
++            <Card className="p-0 sm:p-0">
++              <ul className="divide-y divide-line">
++                {decided.map((r) => (
++                  <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3">
++                    <div className="min-w-0 flex-1">
++                      <p className="font-bold">{r.studentName} <span className="font-mono font-normal text-steel">{r.oldUsername ?? "none"} &rarr; {r.newUsername}</span></p>
++                      <p className="text-xs text-steel">{r.deciderName ?? "A moderator"} · {r.decidedAt ? formatInTimeZone(r.decidedAt, tz, { withDate: true }) : ""}{r.decisionNote ? ` · ${r.decisionNote}` : ""}</p>
++                    </div>
++                    <Badge tone={r.status === "APPROVED" ? "success" : "warning"}>{r.status === "APPROVED" ? "Approved" : "Declined"}</Badge>
++                  </li>
++                ))}
++              </ul>
++            </Card>
++          )}
++        </section>
++      </div>
++    </>
++  );
++}
+diff --git a/app/(app)/layout.tsx b/app/(app)/layout.tsx
+index bb4bf0c..616d720 100644
+--- a/app/(app)/layout.tsx
++++ b/app/(app)/layout.tsx
+@@ -9,6 +9,7 @@ const adminNav: NavItem[] = [
+   { href: "/courses", label: "Courses", icon: "courses" },
+   { href: "/reviews", label: "Reviews", icon: "student" },
+   { href: "/class-links", label: "Class links", icon: "calendar" },
++  { href: "/github-requests", label: "GitHub requests", icon: "users" },
+   { href: "/holidays", label: "Holidays", icon: "calendar" },
+   { href: "/users", label: "Users", icon: "users" },
+   { href: "/interest", label: "Interest", icon: "interest" },
+@@ -18,6 +19,7 @@ const moderatorNav: NavItem[] = [
+   { href: "/", label: "Overview", icon: "dashboard" },
+   { href: "/reviews", label: "Reviews", icon: "student" },
+   { href: "/class-links", label: "Class links", icon: "calendar" },
++  { href: "/github-requests", label: "GitHub requests", icon: "users" },
+ ];
+ 
+ export const dynamic = "force-dynamic"; // always per-request: depends on the signed-in user
+diff --git a/lib/github-request-actions.ts b/lib/github-request-actions.ts
+new file mode 100644
+index 0000000..6de2217
+--- /dev/null
++++ b/lib/github-request-actions.ts
+@@ -0,0 +1,28 @@
++"use server";
++
++import { revalidatePath } from "next/cache";
++import { z } from "zod";
++import type { FormState } from "@/shared/src/ui/action-form";
++import { requireProfile } from "./auth";
++import { staffErrorMessage } from "./review-errors";
++import { getSupabase } from "./supabase";
++
++const note = z.string().trim().max(500, "Keep the note under 500 characters.");
++
++/**
++ * Approve or decline a student's GitHub username change. The database function re-checks that the caller is an admin or a
++ * moderator of this student's course, that the request is still open, and that the name is still free.
++ */
++export async function decideGithubRequest(_prev: FormState, fd: FormData): Promise<FormState> {
++  await requireProfile();
++  const id = z.uuid().safeParse(fd.get("id"));
++  if (!id.success) return { ok: false, message: staffErrorMessage("NOT_FOUND") };
++  const approve = fd.get("approve") === "true";                       // anything but the exact word true is a decline, never an approval
++  const n = note.safeParse(fd.get("note") ?? "");
++  if (!n.success) return { ok: false, message: n.error.issues[0]!.message, fieldErrors: { note: [n.error.issues[0]!.message] } };
++  if (!approve && n.data === "") return { ok: false, message: "Tell the student why it was declined.", fieldErrors: { note: ["Tell the student why it was declined."] } };
++  const { error } = await (await getSupabase()).rpc("decide_github_username_change", { p_request: id.data, p_approve: approve, p_note: n.data === "" ? null : n.data });
++  if (error) return { ok: false, message: staffErrorMessage(error.message) };
++  revalidatePath("/github-requests");
++  return { ok: true, message: approve ? "Approved. The username has changed and the student has been told." : "Declined. The student has been told why." };
++}
+diff --git a/lib/github-requests-model.ts b/lib/github-requests-model.ts
+new file mode 100644
+index 0000000..097522c
+--- /dev/null
++++ b/lib/github-requests-model.ts
+@@ -0,0 +1,50 @@
++/** GitHub username change requests as the moderator screen shows them. Pure, so it can be tested. */
++
++type One<T> = T | T[] | null | undefined;
++const one = <T,>(v: One<T>): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
++
++export type RequestRow = {
++  id: string;
++  new_username: string;
++  old_username: string | null;
++  reason: string | null;
++  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
++  decision_note: string | null;
++  requested_at: string;
++  decided_at: string | null;
++  student: One<{ name: string | null }>;
++  decider: One<{ name: string | null }>;
++};
++
++export type GithubRequestItem = {
++  id: string;
++  studentName: string;
++  oldUsername: string | null;
++  newUsername: string;
++  /** A link a moderator can follow to look at the account, or null if the name is not a valid GitHub username. */
++  profileUrl: string | null;
++  reason: string | null;
++  status: RequestRow["status"];
++  decisionNote: string | null;
++  deciderName: string | null;
++  requestedAt: string;
++  decidedAt: string | null;
++};
++
++const GITHUB_NAME = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
++export const githubProfileUrl = (u: string): string | null => (GITHUB_NAME.test(u) ? `https://github.com/${u}` : null);
++
++export function toRequestItems(rows: ReadonlyArray<RequestRow>): GithubRequestItem[] {
++  return rows.map((r) => ({
++    id: r.id, studentName: one(r.student)?.name ?? "Unknown student", oldUsername: r.old_username, newUsername: r.new_username,
++    profileUrl: githubProfileUrl(r.new_username), reason: r.reason, status: r.status, decisionNote: r.decision_note,
++    deciderName: one(r.decider)?.name ?? null, requestedAt: r.requested_at, decidedAt: r.decided_at,
++  }));
++}
++
++/** Open requests first (oldest first, so nobody waits longest), then the latest decisions. */
++export function splitRequests(items: ReadonlyArray<GithubRequestItem>): { pending: GithubRequestItem[]; decided: GithubRequestItem[] } {
++  const pending = items.filter((i) => i.status === "PENDING").sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt));
++  const decided = items.filter((i) => i.status === "APPROVED" || i.status === "REJECTED").sort((a, b) => Date.parse(b.decidedAt ?? b.requestedAt) - Date.parse(a.decidedAt ?? a.requestedAt));
++  return { pending, decided };
++}
+diff --git a/lib/github-requests.ts b/lib/github-requests.ts
+new file mode 100644
+index 0000000..1963474
+--- /dev/null
++++ b/lib/github-requests.ts
+@@ -0,0 +1,16 @@
++import { splitRequests, toRequestItems, type GithubRequestItem, type RequestRow } from "./github-requests-model";
++import { getSupabase } from "./supabase";
++
++const SELECT =
++  "id, new_username, old_username, reason, status, decision_note, requested_at, decided_at, " +
++  "student:profiles!github_username_requests_student_id_fkey(name), decider:profiles!github_username_requests_decided_by_fkey(name)";
++
++/** Requests from the signed-in moderator's students (an admin sees all). Row Level Security does the scoping. */
++export async function getGithubRequestLists(): Promise<{ pending: GithubRequestItem[]; decided: GithubRequestItem[] }> {
++  const sb = await getSupabase();
++  const [open, done] = await Promise.all([
++    sb.from("github_username_requests").select(SELECT).eq("status", "PENDING").order("requested_at", { ascending: true }).limit(200),
++    sb.from("github_username_requests").select(SELECT).in("status", ["APPROVED", "REJECTED"]).order("decided_at", { ascending: false }).limit(20),
++  ]);
++  return splitRequests(toRequestItems([...((open.data ?? []) as unknown as RequestRow[]), ...((done.data ?? []) as unknown as RequestRow[])]));
++}
+diff --git a/lib/review-errors.ts b/lib/review-errors.ts
+index 07399b3..f34eac5 100644
+--- a/lib/review-errors.ts
++++ b/lib/review-errors.ts
+@@ -5,6 +5,7 @@ export const STAFF_ERROR_MESSAGES: Record<string, string> = {
+   VALIDATION_FAILED: "Check the form: every criterion needs a score from 0 to 100, and reasons need at least 10 characters (5 for a suspension).",
+   ALREADY_REVIEWED: "You have already reviewed this submission.",
+   UNAUTHENTICATED: "Your session has ended. Sign in again.",
++  GITHUB_USERNAME_TAKEN: "Another student has taken that GitHub username since it was requested. You can only decline this request.",
+ };
+ export const GENERIC_STAFF_ERROR = "Something went wrong. Try again in a moment.";
+ 
+diff --git a/tests/github-requests.test.ts b/tests/github-requests.test.ts
+new file mode 100644
+index 0000000..7a9ee01
+--- /dev/null
++++ b/tests/github-requests.test.ts
+@@ -0,0 +1,98 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++
++const rpcCalls: Array<[string, Record<string, unknown>]> = [];
++let rpcResults: Record<string, { data?: unknown; error?: { message: string } | null }> = {};
++vi.mock("@/lib/supabase", () => ({
++  getSupabase: async () => ({ rpc: (n: string, a: Record<string, unknown>) => { rpcCalls.push([n, a]); return Promise.resolve(rpcResults[n] ?? { data: null, error: null }); } }),
++}));
++const requireProfile = vi.fn(async () => ({ id: "mod-1", role: "MODERATOR" }));
++vi.mock("@/lib/auth", () => ({ requireProfile: () => requireProfile() }));
++const revalidatePath = vi.fn();
++vi.mock("next/cache", () => ({ revalidatePath: (...a: unknown[]) => revalidatePath(...a) }));
++
++import { decideGithubRequest } from "@/lib/github-request-actions";
++import { githubProfileUrl, splitRequests, toRequestItems, type RequestRow } from "@/lib/github-requests-model";
++import { staffErrorMessage } from "@/lib/review-errors";
++
++const ID = crypto.randomUUID();
++const form = (o: Record<string, string>) => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.set(k, v); return f; };
++beforeEach(() => { rpcCalls.length = 0; rpcResults = {}; requireProfile.mockClear(); revalidatePath.mockClear(); });
++
++describe("githubProfileUrl", () => {
++  it("links only valid GitHub usernames", () => {
++    expect(githubProfileUrl("octocat")).toBe("https://github.com/octocat");
++    expect(githubProfileUrl("a-b-c")).toBe("https://github.com/a-b-c");
++    for (const bad of ["has space", "../etc", "a/b", "@x", "-x", "x-", "a--b", "", "a".repeat(40), "x?y=1", "x#frag", "javascript:alert(1)"]) expect(githubProfileUrl(bad)).toBeNull();
++  });
++});
++
++describe("toRequestItems and splitRequests", () => {
++  const row = (o: Partial<RequestRow>): RequestRow => ({
++    id: "r", new_username: "new-name", old_username: "old-name", reason: null, status: "PENDING", decision_note: null, requested_at: "2026-12-10T08:00:00Z", decided_at: null,
++    student: { name: "Ada Obi" }, decider: null, ...o,
++  });
++  it("flattens the joined row, including the array shape PostgREST can return, and degrades to readable labels", () => {
++    const [a] = toRequestItems([row({ student: [{ name: "Ada Obi" }], decider: [{ name: "Mo Dera" }] })]);
++    expect(a).toMatchObject({ studentName: "Ada Obi", deciderName: "Mo Dera", profileUrl: "https://github.com/new-name" });
++    const [b] = toRequestItems([row({ student: null })]);
++    expect(b).toMatchObject({ studentName: "Unknown student", deciderName: null });
++  });
++  it("never builds a link from an invalid name that somehow reached the data", () => {
++    expect(toRequestItems([row({ new_username: "evil/../x" })])[0]!.profileUrl).toBeNull();
++  });
++  it("puts the oldest open request first and the newest decision first", () => {
++    const items = toRequestItems([
++      row({ id: "p2", requested_at: "2026-12-10T09:00:00Z" }), row({ id: "p1", requested_at: "2026-12-10T07:00:00Z" }),
++      row({ id: "d1", status: "APPROVED", decided_at: "2026-12-09T10:00:00Z" }), row({ id: "d2", status: "REJECTED", decided_at: "2026-12-10T10:00:00Z" }),
++      row({ id: "c", status: "CANCELLED" }),
++    ]);
++    const s = splitRequests(items);
++    expect(s.pending.map((i) => i.id)).toEqual(["p1", "p2"]);
++    expect(s.decided.map((i) => i.id)).toEqual(["d2", "d1"]);
++  });
++});
++
++describe("decideGithubRequest", () => {
++  it("approves through the database function, with an optional note", async () => {
++    expect(await decideGithubRequest(null, form({ id: ID, approve: "true", note: " Checked. " }))).toMatchObject({ ok: true });
++    expect(rpcCalls).toEqual([["decide_github_username_change", { p_request: ID, p_approve: true, p_note: "Checked." }]]);
++    expect(revalidatePath).toHaveBeenCalledWith("/github-requests");
++  });
++  it("approves with no note, sending null", async () => {
++    await decideGithubRequest(null, form({ id: ID, approve: "true", note: "" }));
++    expect(rpcCalls[0]![1]).toMatchObject({ p_approve: true, p_note: null });
++  });
++  it("declines only with a reason, which the student sees", async () => {
++    expect(await decideGithubRequest(null, form({ id: ID, approve: "false", note: "Not your account." }))).toMatchObject({ ok: true });
++    expect(rpcCalls[0]![1]).toEqual({ p_request: ID, p_approve: false, p_note: "Not your account." });
++    rpcCalls.length = 0;
++    const r = await decideGithubRequest(null, form({ id: ID, approve: "false", note: "   " }));
++    expect(r).toMatchObject({ ok: false, fieldErrors: { note: ["Tell the student why it was declined."] } });
++    expect(rpcCalls).toHaveLength(0);
++  });
++  it("treats anything other than the exact word true as a decline, never as an approval", async () => {
++    for (const v of ["TRUE", "1", "yes", "True", ""]) {
++      rpcCalls.length = 0;
++      await decideGithubRequest(null, form({ id: ID, approve: v, note: "A reason." }));
++      expect(rpcCalls[0]![1]).toMatchObject({ p_approve: false });
++    }
++  });
++  it("rejects a bad id and an over-long note before the database", async () => {
++    expect(await decideGithubRequest(null, form({ id: "nope", approve: "true" }))).toEqual({ ok: false, message: staffErrorMessage("NOT_FOUND") });
++    expect(await decideGithubRequest(null, form({ id: ID, approve: "true", note: "n".repeat(501) }))).toMatchObject({ ok: false });
++    expect(rpcCalls).toHaveLength(0);
++  });
++  it("explains the database's refusals in plain words", async () => {
++    for (const code of ["NOT_FOUND", "CONFLICT", "GITHUB_USERNAME_TAKEN"]) {
++      rpcResults = { decide_github_username_change: { data: null, error: { message: code } } };
++      expect(await decideGithubRequest(null, form({ id: ID, approve: "true" }))).toEqual({ ok: false, message: staffErrorMessage(code) });
++    }
++    expect(staffErrorMessage("GITHUB_USERNAME_TAKEN")).toContain("only decline");
++    expect(revalidatePath).not.toHaveBeenCalled();
++  });
++  it("needs a signed-in staff member first", async () => {
++    requireProfile.mockRejectedValueOnce(new Error("REDIRECT:/login"));
++    await expect(decideGithubRequest(null, form({ id: ID, approve: "true" }))).rejects.toThrow("REDIRECT:/login");
++    expect(rpcCalls).toHaveLength(0);
++  });
++});
