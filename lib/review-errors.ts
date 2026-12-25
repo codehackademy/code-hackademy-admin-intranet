@@ -5,6 +5,7 @@ export const STAFF_ERROR_MESSAGES: Record<string, string> = {
   VALIDATION_FAILED: "Check the form: every criterion needs a score from 0 to 100, and reasons need at least 10 characters (5 for a suspension).",
   ALREADY_REVIEWED: "You have already reviewed this submission.",
   UNAUTHENTICATED: "Your session has ended. Sign in again.",
+  GITHUB_USERNAME_TAKEN: "Another student has taken that GitHub username since it was requested. You can only decline this request.",
 };
 export const GENERIC_STAFF_ERROR = "Something went wrong. Try again in a moment.";
 
