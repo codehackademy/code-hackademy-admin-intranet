@@ -5,12 +5,14 @@ import { redirect } from "next/navigation";
 import type { PostgrestError } from "@supabase/supabase-js";
 import {
   cloneCohortSchema, courseSchema, courseSettingsSchema, eventSchema, holidaySchema, imageCaptionSchema, projectContentSchema, projectDatesSchema,
-  projectSchema, referenceSolutionSchema, rubricCriterionSchema, taskSchema, testCaseSchema,
+  projectSchema, rubricCriterionSchema, taskSchema,
 } from "@/shared/src/schemas/index.ts";
 import { checkReferenceImage } from "@/shared/src/images.ts";
 import { REFERENCE_IMAGES } from "@/shared/src/constants.ts";
 import { zonedLocalToUtc } from "@/shared/src/time.ts";
 import type { FormState } from "@/shared/src/ui/action-form";
+import { taskBinding } from "./github-selection";
+import { resolvePin } from "./github-projects";
 import { requireAdmin } from "./guards";
 import { adminTz } from "./tz";
 import { getSupabase } from "./supabase";
@@ -53,8 +55,10 @@ export async function createProject(courseId: string, _p: FormState, fd: FormDat
   const parsed = projectSchema.safeParse(clean(fd));
   if (!parsed.success) return invalid(parsed.error);
   const v = parsed.data;
+  const pin = await resolvePin(fd);
+  if (!pin) return {message:"Choose a valid GitHub version. Refresh GitHub folders if the repository changed."};
   const { data, error } = await (await getSupabase()).from("projects")
-    .insert({ course_id: courseId, title: v.title, slug: v.slug, summary: v.summary, weight: v.weight, repo_name: v.repoName ?? null, pdf_url: v.pdfUrl ?? null })
+    .insert({ github_version_id:pin, course_id: courseId, title: v.title, slug: v.slug, summary: v.summary, weight: v.weight, repo_name: v.repoName ?? null, pdf_url: v.pdfUrl ?? null })
     .select("id").single();
   if (error?.code === "23505") return { message: "Check the highlighted fields.", fieldErrors: { slug: ["Another project in this course already uses that slug."] } };
   if (error || !data) return dbFail(error ?? ({ code: "" } as PostgrestError));
@@ -67,7 +71,12 @@ export async function updateProject(projectId: string, _p: FormState, fd: FormDa
   const parsed = projectSchema.omit({ slug: true }).safeParse(clean(fd));
   if (!parsed.success) return invalid(parsed.error);
   const v = parsed.data;
-  const { error } = await (await getSupabase()).from("projects").update({ title: v.title, summary: v.summary, weight: v.weight, repo_name: v.repoName ?? null, pdf_url: v.pdfUrl ?? null }).eq("id", projectId);
+  const previous = String(fd.get("previousPin") ?? "");
+  const pin = await resolvePin(fd,previous);
+  if (!pin) return {message:"Choose a GitHub version or refresh the folder list."};
+  const query = (await getSupabase()).from("projects").update({ github_version_id:pin, title: v.title, summary: v.summary, weight: v.weight, repo_name: v.repoName ?? null, pdf_url: v.pdfUrl ?? null }).eq("id", projectId);
+  const {data,error} = await (previous ? query.eq("github_version_id",previous) : query.is("github_version_id",null)).select("id").maybeSingle();
+  if (!error && !data) return {message:"This project changed. Reload before saving."};
   if (error) return dbFail(error);
   refresh();
   return { ok: true, message: "Project saved." };
@@ -105,7 +114,10 @@ export async function createTask(projectId: string, _p: FormState, fd: FormData)
   await requireAdmin();
   const parsed = taskSchema.safeParse(clean(fd));
   if (!parsed.success) return invalid(parsed.error);
-  const { data, error } = await (await getSupabase()).from("tasks").insert({ project_id: projectId, ...taskColumns(parsed.data) }).select("id").single();
+  const link = taskBinding(fd);
+  if (parsed.data.judgingMode==="ARBITER" && !link.github_version_id)
+    return {message:"Choose a project version and a GitHub task folder."};
+  const { data, error } = await (await getSupabase()).from("tasks").insert({ project_id: projectId, ...link, ...taskColumns(parsed.data) }).select("id").single();
   if (error || !data) return dbFail(error ?? ({ code: "" } as PostgrestError));
   refresh();
   return { ok: true, message: "Task created.", data: { taskId: data.id } };
@@ -115,7 +127,10 @@ export async function updateTask(taskId: string, _p: FormState, fd: FormData): P
   await requireAdmin();
   const parsed = taskSchema.safeParse(clean(fd));
   if (!parsed.success) return invalid(parsed.error);
-  const { error } = await (await getSupabase()).from("tasks").update(taskColumns(parsed.data)).eq("id", taskId);
+  const link = taskBinding(fd);
+  if (parsed.data.judgingMode==="ARBITER" && !link.github_version_id)
+    return {message:"Choose a project version and a GitHub task folder."};
+  const { error } = await (await getSupabase()).from("tasks").update({...link,...taskColumns(parsed.data)}).eq("id", taskId);
   if (error) return dbFail(error);
   refresh();
   return { ok: true, message: "Task saved." };
@@ -129,22 +144,6 @@ export async function reorderTasks(projectId: string, ids: string[]): Promise<Re
   return { ok: true, message: "Order saved." };
 }
 
-export async function saveTestCase(base: string, taskId: string, caseId: string | null, _p: FormState, fd: FormData): Promise<FormState> {
-  await requireAdmin();
-  const sb = await getSupabase();
-  const { data: task } = await sb.from("tasks").select("kind").eq("id", taskId).maybeSingle();
-  if (!task) return { message: "That task no longer exists." };
-  const parsed = testCaseSchema.safeParse({ ...clean(fd), kind: task.kind }); // kind always comes from the task, never the browser
-  if (!parsed.success) return invalid(parsed.error);
-  const v = parsed.data;
-  const row = { task_id: taskId, name: v.name, kind: v.kind, input_spec: v.inputSpec, expected_spec: v.expectedSpec, weight: v.weight, is_visible: v.isVisible, sort_order: v.sortOrder };
-  const { error } = caseId ? await sb.from("test_cases").update(row).eq("id", caseId) : await sb.from("test_cases").insert(row);
-  if (error) return dbFail(error);
-  refresh();
-  redirect(`${base}/tests`);
-}
-export async function deleteTestCase(taskId: string, caseId: string): Promise<void> { await requireAdmin(); await (await getSupabase()).from("test_cases").delete().eq("id", caseId).eq("task_id", taskId); refresh(); }
-
 export async function saveRubricCriterion(base: string, taskId: string, criterionId: string | null, _p: FormState, fd: FormData): Promise<FormState> {
   await requireAdmin();
   const parsed = rubricCriterionSchema.safeParse(clean(fd));
@@ -157,16 +156,6 @@ export async function saveRubricCriterion(base: string, taskId: string, criterio
   redirect(`${base}/rubric`);
 }
 export async function deleteRubricCriterion(taskId: string, id: string): Promise<void> { await requireAdmin(); await (await getSupabase()).from("rubric_criteria").delete().eq("id", id).eq("task_id", taskId); refresh(); }
-
-export async function saveReferenceSolution(taskId: string, _p: FormState, fd: FormData): Promise<FormState> {
-  await requireAdmin();
-  const parsed = referenceSolutionSchema.safeParse(clean(fd));
-  if (!parsed.success) return invalid(parsed.error);
-  const { error } = await (await getSupabase()).from("task_reference_solutions").upsert({ task_id: taskId, files: parsed.data.files });
-  if (error) return dbFail(error);
-  refresh();
-  return { ok: true, message: "Reference solution saved. It stays private to administrators." };
-}
 
 // ---------------------------------------------------------------- reference images
 const BUCKET = "task-reference-images";

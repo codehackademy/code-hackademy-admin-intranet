@@ -7,6 +7,8 @@ import { getTask, problems } from "@/lib/content-queries";
 import { taskImages } from "@/lib/images";
 import { publishTask, updateTask } from "@/lib/content-actions";
 
+import { loadPin } from "@/lib/github-projects";
+
 export const metadata = { title: "Task settings" };
 
 export default async function TaskSettings({ params, searchParams }: { params: Promise<{ id: string; pid: string; tid: string }>; searchParams: Promise<{ imageErrors?: string }> }) {
@@ -14,12 +16,13 @@ export default async function TaskSettings({ params, searchParams }: { params: P
   const { imageErrors } = await searchParams;
   const t = await getTask(tid, pid);
   const [probs, images] = await Promise.all([problems("task_publish_problems", { p_task: tid }), taskImages([tid])]);
+  const pin = await loadPin(pid);
   return (
     <div className="space-y-6">
       {imageErrors ? <Alert tone="warning">The task was created, but {imageErrors} reference image{imageErrors === "1" ? "" : "s"} could not be uploaded. Add {imageErrors === "1" ? "it" : "them"} again below.</Alert> : null}
       <div className="grid gap-6 xl:grid-cols-[1.3fr_0.7fr]">
         <div className="space-y-6">
-          <Card><ActionForm action={updateTask.bind(null, tid)} submitLabel="Save task"><TaskFormFields d={t} /></ActionForm></Card>
+          <Card><ActionForm action={updateTask.bind(null, tid)} submitLabel="Save task"><TaskFormFields pin={pin} d={t} /></ActionForm></Card>
           <ReferenceImagesManager taskId={tid} images={images.get(tid) ?? []} />
         </div>
         <div className="space-y-6">

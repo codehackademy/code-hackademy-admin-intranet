@@ -8,8 +8,7 @@ export default async function TaskLayout({ children, params }: { children: React
   const t = await getTask(tid, pid);
   const base = `/courses/${id}/projects/${pid}/tasks/${tid}`;
   const tabs: Tab[] = [{ href: base, label: "Settings", exact: true }];
-  if (t.judging_mode === "ARBITER") tabs.push({ href: `${base}/tests`, label: "Test cases" }, { href: `${base}/reference`, label: "Reference solution" });
-  else tabs.push({ href: `${base}/rubric`, label: "Rubric" });
+  if (t.judging_mode !== "ARBITER") tabs.push({ href: `${base}/rubric`, label: "Rubric" });
   return (
     <>
       <Link href={`/courses/${id}/projects/${pid}/tasks`} className="text-sm font-bold underline">All tasks</Link>

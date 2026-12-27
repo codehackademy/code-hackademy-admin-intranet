@@ -16,7 +16,7 @@ export async function getTask(id: string, projectId: string) {
   const { data } = await (await getSupabase()).from("tasks").select("*").eq("id", id).eq("project_id", projectId).maybeSingle();
   if (!data) notFound();
   return data as {
-    id: string; project_id: string; title: string; description_markdown: string; kind: string; judging_mode: string; language_runtime: string;
+    github_task_folder: string | null; id: string; project_id: string; title: string; description_markdown: string; kind: string; judging_mode: string; language_runtime: string;
     entry_files: string[]; dependencies: string[]; show_test_cases: string; time_limit_ms: number; memory_limit_mb: number; complexity_check_enabled: boolean; status: string;
   };
 }

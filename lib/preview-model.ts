@@ -11,7 +11,7 @@ export type PreviewSchedule = { ccId: string; label: string };
  */
 export async function buildProjectPreview(projectId: string, ccId: string | undefined, tz: string) {
   const sb = await getSupabase();
-  const { data: p } = await sb.from("projects").select("id, course_id, title, summary, notes_markdown, instructions_markdown, pdf_url, courses(name)").eq("id", projectId).maybeSingle();
+  const { data: p } = await sb.from("projects").select("id, github_version_id, course_id, title, summary, notes_markdown, instructions_markdown, pdf_url, courses(name)").eq("id", projectId).maybeSingle();
   if (!p) return null;
   const courseName = (Array.isArray(p.courses) ? p.courses[0] : p.courses)?.name ?? "Course";
 
@@ -21,7 +21,7 @@ export async function buildProjectPreview(projectId: string, ccId: string | unde
   ]);
   const taskIds = (tasks ?? []).map((t) => t.id);
   const [{ data: cases }, images] = await Promise.all([
-    taskIds.length ? sb.from("test_cases").select("id, task_id, name, input_spec, expected_spec, is_visible, sort_order").in("task_id", taskIds).order("sort_order") : Promise.resolve({ data: [] as never[] }),
+    !p.github_version_id && taskIds.length ? sb.from("test_cases").select("id, task_id, name, input_spec, expected_spec, is_visible, sort_order").in("task_id", taskIds).order("sort_order") : Promise.resolve({ data: [] as never[] }),
     taskImages(taskIds),
   ]);
 
