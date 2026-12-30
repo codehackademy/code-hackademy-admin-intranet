@@ -7,6 +7,7 @@ import { getTask, problems } from "@/lib/content-queries";
 import { taskImages } from "@/lib/images";
 import { publishTask, updateTask } from "@/lib/content-actions";
 
+import { ReferenceRun } from "@/components/reference-run";
 import { loadPin } from "@/lib/github-projects";
 
 export const metadata = { title: "Task settings" };
@@ -26,6 +27,8 @@ export default async function TaskSettings({ params, searchParams }: { params: P
           <ReferenceImagesManager taskId={tid} images={images.get(tid) ?? []} />
         </div>
         <div className="space-y-6">
+          {pin && t.status === "DRAFT" && t.judging_mode === "ARBITER" && t.github_config_id
+            ? <ReferenceRun task={tid} config={t.github_config_id} /> : null}
           <ProblemsPanel noun="task" status={t.status} problems={probs} action={publishTask.bind(null, tid)} />
           <Card className="text-sm">
             <h2 className="mb-2 font-display text-lg font-extrabold">Phases for this task</h2>

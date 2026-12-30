@@ -64,7 +64,7 @@ async function ModeratorOverview({ me }: { me: ProfileRow }) {
           {rows.map((r) => (<li key={r.cohort_course_id}><Card><p className="text-sm text-steel">{one(r.cohort_courses?.cohorts)?.name}</p><p className="font-display text-xl font-extrabold">{one(r.cohort_courses?.courses)?.name}</p></Card></li>))}
         </ul>
       )}
-      <p className="mt-6 max-w-2xl text-sm text-steel">Review queues, student rosters and grading tools arrive in a later release.</p>
+      <Link href="/reviews" className="mt-6 inline-flex min-h-11 items-center font-bold underline">Open review queue →</Link>
     </>
   );
 }

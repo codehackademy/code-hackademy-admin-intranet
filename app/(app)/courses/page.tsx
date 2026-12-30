@@ -1,3 +1,4 @@
+import { Breadcrumbs } from "@/shared/src/ui/breadcrumbs";
 import Link from "next/link";
 import { Badge, buttonVariants, EmptyState, PageHeader } from "@/shared/src/ui";
 import { requireAdmin } from "@/lib/guards";
@@ -16,6 +17,7 @@ export default async function Courses() {
   );
   return (
     <>
+      <Breadcrumbs items={[{href:"/",label:"Home"},{href:"/courses",label:"Courses"}]}/>
       <PageHeader title="Courses" description="Courses hold the curriculum and exist independently from cohorts." actions={add} />
       {!data?.length ? <EmptyState title="No courses yet" action={add}>Create Backend Engineering and Frontend Engineering to get started.</EmptyState> : (
         <div className="overflow-x-auto rounded-card border border-line bg-white">

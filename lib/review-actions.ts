@@ -80,7 +80,7 @@ export async function overrideGrade(_prev: FormState, fd: FormData): Promise<For
   return { ok: true, message: "The grade was changed. The student has been told, with your reason." };
 }
 
-/** Discard a submission, for example a biased peer review. It leaves the best-score calculation and the student may submit again. */
+/** Discard a submission, for example a biased peer review. It leaves the current-grade calculation and the student may submit again. */
 export async function invalidateSubmission(_prev: FormState, fd: FormData): Promise<FormState> {
   await requireProfile();
   const sid = id.safeParse(fd.get("submissionId"));

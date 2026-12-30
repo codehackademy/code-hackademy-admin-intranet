@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { Badge } from "@/shared/src/ui";
 import { TabsNav, type Tab } from "@/components/tabs-nav";
 import { getTask } from "@/lib/content-queries";
@@ -11,8 +10,7 @@ export default async function TaskLayout({ children, params }: { children: React
   if (t.judging_mode !== "ARBITER") tabs.push({ href: `${base}/rubric`, label: "Rubric" });
   return (
     <>
-      <Link href={`/courses/${id}/projects/${pid}/tasks`} className="text-sm font-bold underline">All tasks</Link>
-      <div className="mt-2 flex flex-wrap items-center gap-3"><h3 className="font-display text-xl font-black">{t.title}</h3><Badge tone="brand">{t.judging_mode}</Badge><Badge tone={t.status === "PUBLISHED" ? "success" : "neutral"}>{t.status}</Badge></div>
+      <div className="mt-2 flex flex-wrap items-center gap-3"><h1 className="font-display text-xl font-black">{t.title}</h1><Badge tone="brand">{t.judging_mode}</Badge><Badge tone={t.status === "PUBLISHED" ? "success" : "neutral"}>{t.status}</Badge></div>
       <TabsNav label="Task sections" tabs={tabs} />
       {children}
     </>

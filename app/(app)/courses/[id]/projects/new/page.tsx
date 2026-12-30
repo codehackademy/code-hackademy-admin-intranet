@@ -11,7 +11,7 @@ export default async function NewProject({ params }: { params: Promise<{ id: str
   const versions = await options();
   return (
     <>
-      <PageHeader level={2} title="New project" description="Start with the basics. You add notes, instructions and tasks on the next screens." />
+      <PageHeader title="New project" description="Start with the basics. You add notes, instructions and tasks on the next screens." />
       <div className="max-w-xl rounded-card border border-line bg-white p-6">
         <ActionForm action={createProject.bind(null, id)} submitLabel="Create project">
           <FormInput name="title" label="Title" required />

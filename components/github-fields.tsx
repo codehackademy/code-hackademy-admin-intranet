@@ -20,7 +20,7 @@ export function ProjectFields({versions,current}:{versions:ProjectOption[]|null;
     <FormSelect key={folder} name="githubVersion" label="Project version" required
       defaultValue={keep ? "keep" : ""} disabled={!folder}
       options={choices} hint="Each version stays on the selected commit until you change it."/>
-    {!versions?.length && <p role="status" className="text-sm text-steel">{versions ? "No project versions with global.yml found." : "GitHub folders are unavailable. Check repository access."}</p>}
+    {!versions?.length && <p role="status" className="text-sm text-steel">{versions ? "No project versions with project.yml found." : "GitHub folders are unavailable. Check repository access."}</p>}
     <button type="button" className="text-sm font-bold underline" onClick={()=>router.refresh()}>Refresh GitHub folders</button>
   </fieldset>;
 }

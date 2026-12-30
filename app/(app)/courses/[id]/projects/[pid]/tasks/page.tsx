@@ -13,7 +13,7 @@ export default async function Tasks({ params }: { params: Promise<{ id: string; 
   const items = (data ?? []).map((t) => ({ id: t.id, title: t.title, href: `/courses/${id}/projects/${pid}/tasks/${t.id}`, meta: [t.judging_mode,t.kind,t.github_task_folder].filter(Boolean).join(" · "), status: t.status }));
   return (
     <>
-      <PageHeader level={3} title="Tasks" description="Every task in a project counts equally towards the project score." actions={add} />
+      <PageHeader level={2} title="Tasks" description="Every task in a project counts equally towards the project score." actions={add} />
       {items.length === 0 ? <EmptyState title="No tasks yet" action={add}>A project needs at least one published task before it can be published.</EmptyState> : <SortableList items={items} action={reorderTasks.bind(null, pid)} noun="task" />}
     </>
   );

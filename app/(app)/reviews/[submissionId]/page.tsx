@@ -1,3 +1,4 @@
+import { getSupabase } from "@/lib/supabase";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
@@ -27,6 +28,8 @@ export default async function ReviewDetailPage({ params, searchParams }: { param
   if (!d) notFound();
   const tz = me.timezone ?? "UTC";
   const s = d.submission;
+  const current = await (await getSupabase()).from("task_scores").select("current_submission_id,final_score")
+    .eq("student_id",s.student_id).eq("cohort_project_id",s.cohort_project_id).eq("task_id",s.task_id).maybeSingle();
   const a = availableActions(d.state, me.id, new Date());
   const isSpot = d.state.judgedByKind === "PEER";
 
@@ -44,10 +47,12 @@ export default async function ReviewDetailPage({ params, searchParams }: { param
             <span className="text-sm text-steel">{d.task.judgingMode === "PEER" ? "Peer-judged" : d.task.judgingMode === "MODERATOR" ? "Moderator-judged" : "Arbiter-judged"} · attempt {s.attempt_no}</span>
           </div>
           <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[9rem_1fr]">
+            <dt className="font-bold">Current grade</dt>
+            <dd>{current.error?"Unavailable":current.data?`${current.data.final_score} / 100 · ${current.data.current_submission_id===s.id?"this submission":"another submission"}`:"No graded work yet"}</dd>
             <dt className="font-bold">Commit</dt>
             <dd><a className="font-mono underline" href={commitUrl(s.repo_url, s.commit_sha)} target="_blank" rel="noopener noreferrer">{shortSha(s.commit_sha)}<span className="sr-only"> (opens on GitHub in a new tab)</span></a> by {s.github_username}</dd>
             <dt className="font-bold">Queued</dt><dd>{formatInTimeZone(s.queued_at, tz, { withDate: true })}</dd>
-            {s.final_score !== null && s.raw_score !== null ? (<><dt className="font-bold">Score</dt><dd>{formatScore(s.final_score)} / 100 (raw {formatScore(s.raw_score)}{s.phase ? `, phase ${s.phase}` : ""})</dd></>) : null}
+            {s.final_score !== null && s.raw_score !== null ? (<><dt className="font-bold">This submission</dt><dd>{formatScore(s.final_score)} / 100 (raw {formatScore(s.raw_score)}{s.phase ? `, phase ${s.phase}` : ""})</dd></>) : null}
           </dl>
         </Card>
 
@@ -101,7 +106,7 @@ export default async function ReviewDetailPage({ params, searchParams }: { param
         {a.canInvalidate ? (
           <Card className="space-y-3">
             <h2 className="font-display text-lg font-extrabold">Invalidate this submission</h2>
-            <p className="text-sm text-steel">Use this for work that should not count, such as a biased peer review. It leaves the best-score calculation, its review link is closed, and the student can submit again.</p>
+            <p className="text-sm text-steel">Use this for work that should not count, such as a biased peer review. Invalidating the current submission restores the preceding valid grade, if any. The review link closes and the student can submit again.</p>
             <ActionForm action={invalidateSubmission} submitLabel="Invalidate submission" pendingLabel="Saving…">
               <input type="hidden" name="submissionId" value={s.id} />
               <FormTextarea name="reason" label="Reason (shown to the student)" required rows={3} />
