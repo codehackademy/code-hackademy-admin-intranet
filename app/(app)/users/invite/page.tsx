@@ -1,3 +1,4 @@
+import { BulkInvites } from "@/components/bulk-invites";
 import { PageHeader } from "@/shared/src/ui";
 import { ActionForm, FormInput, FormSelect } from "@/shared/src/ui/action-form";
 import { inviteUser } from "@/lib/admin-actions";
@@ -23,6 +24,7 @@ export default async function Invite() {
           <FormSelect name="cohortCourse" label="Cohort and course" hint="Required for students. Add courses to a cohort first." options={options} placeholder="Not applicable" />
         </ActionForm>
       </div>
+      <BulkInvites options={options} />
     </>
   );
 }

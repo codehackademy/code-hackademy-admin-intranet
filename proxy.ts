@@ -5,6 +5,7 @@ const PUBLIC = ["/login", "/forgot-password", "/auth/confirm"];
 
 /** Refreshes the session cookie and sends signed-out visitors to /login. Real authorization is RLS + server checks. */
 export async function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname === "/auth/confirm") return NextResponse.next();
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const isPublic = PUBLIC.some((p) => request.nextUrl.pathname.startsWith(p));

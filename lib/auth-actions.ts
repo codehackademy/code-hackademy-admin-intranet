@@ -32,7 +32,7 @@ export async function logout(): Promise<void> {
 export async function requestPasswordReset(_prev: FormState, fd: FormData): Promise<FormState> {
   if (!isConfigured) return NOT_CONFIGURED;
   const email = String(fd.get("email") ?? "").trim();
-  if (email) await (await getSupabase()).auth.resetPasswordForEmail(email, { redirectTo: `${env.siteUrl}/auth/confirm?next=/set-password` });
+  if (email) await (await getSupabase()).auth.resetPasswordForEmail(email, { redirectTo: `${new URL(env.siteUrl).origin}/auth/confirm` });
   // Same response whether or not the account exists.
   return { ok: true, message: "If an account exists for that email, a reset link is on its way." };
 }
